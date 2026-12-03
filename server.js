@@ -1,4 +1,4 @@
-// سودانا فوق — خادم التطبيق
+// شمارات سودانية — خادم التطبيق
 process.removeAllListeners('warning');
 const path = require('path');
 const fs = require('fs');
@@ -700,4 +700,4 @@ io.on('connection', (socket) => {
 
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-server.listen(PORT, () => console.log(`سودانا فوق يعمل على المنفذ ${PORT}`));
+server.listen(PORT, () => console.log(`شمارات سودانية يعمل على المنفذ ${PORT}`));

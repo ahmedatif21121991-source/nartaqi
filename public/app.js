@@ -1,4 +1,4 @@
-// سودانا فوق — واجهة العضو
+// شمارات سودانية — واجهة العضو
 (function () {
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -54,7 +54,7 @@
     $('#app').innerHTML = `
     <div class="auth">
       <div class="auth-hero">
-        <h1>سودانا<br>فوق</h1>
+        <h1>شمارات<br>سودانية</h1>
         <p>السودان بين يديك: ناقش أمور محليتك صوتاً وكتابة، واكتب النتائج، وارفعها من المعتمد إلى الوالي إلى المركز.</p>
         <div class="ladder"><span>مواطن</span><span>معتمد</span><span>والي</span><span>وزير</span><span class="g">رئيس الدولة</span></div>
         <svg class="river" viewBox="0 0 400 70" preserveAspectRatio="none"><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34 V70 H0Z" fill="#F2F4EF"/><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34" stroke="#C8891E" stroke-width="3" fill="none"/></svg>
@@ -97,7 +97,7 @@
     $('#app').innerHTML = `
     <div class="shell" id="shell">
       <header class="top">
-        <div class="brand">${ICON.river}<span>سودانا فوق</span></div>
+        <div class="brand">${ICON.river}<span>شمارات سودانية</span></div>
         <button class="who" id="whoBtn" aria-label="ملفي"></button>
         <button class="bell" id="bellBtn" aria-label="طلبات تنتظر قرارك">${ICON.bell}<span class="dot hidden" id="bellDot"></span></button>
       </header>
