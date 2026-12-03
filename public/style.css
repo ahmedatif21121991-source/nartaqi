@@ -289,3 +289,9 @@ nav.tabs .tab-count { position: absolute; top: 6px; inset-inline-start: calc(50%
 .top .who { min-width: 0; max-width: 34vw; }
 .top .who b, .top .who > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 370px) { .top { gap: 6px; padding-inline: 10px; } .top .brand svg { display: none; } }
+.kchips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px 0; background: var(--paper); scrollbar-width: none; }
+.kchips:empty { display: none; }
+.kchips .chip { white-space: nowrap; }
+.klinks { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.klinks a { text-decoration: none; }
+.law-body { font-size: 16px; }

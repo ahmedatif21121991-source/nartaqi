@@ -76,7 +76,12 @@ CREATE TABLE IF NOT EXISTS reports (
   target_user INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'open', resolved_by INTEGER, resolution TEXT, created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS blocks (user_id INTEGER NOT NULL, blocked_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, blocked_id));
-CREATE TABLE IF NOT EXISTS kumsari_usage (user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
+CREATE TABLE IF NOT EXISTS laws (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, level TEXT NOT NULL, scope TEXT NOT NULL, number INTEGER NOT NULL, year INTEGER NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL, issuer_id INTEGER, issuer_title TEXT, status TEXT NOT NULL DEFAULT 'active',
+  repealed_by INTEGER, repeal_note TEXT, repealed_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_laws_scope ON laws(level, scope);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
 `);
 db.exec(`CREATE TABLE IF NOT EXISTS room_reads (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room_id, user_id));`);

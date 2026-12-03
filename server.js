@@ -822,22 +822,73 @@ io.on('connection', (socket) => {
   });
 });
 
-// ---------- الكمساري ----------
-const kErr = (res, e) => fail(res, e.message, e.code || 500);
-app.get('/api/kumsari/status', auth, (req, res) => res.json(Kumsari.status(req.user)));
-app.post('/api/kumsari/chat', auth, async (req, res) => {
-  const { history, context } = req.body || {};
-  if (context?.room && !canAccessRoom(getRoom.get(context.room), req.user)) return fail(res, 'لا يمكنك الوصول لهذا النقاش', 403);
-  try { res.json({ reply: await Kumsari.chat(req.user, pu, history, context) }); } catch (e) { kErr(res, e); }
+// ---------- اللوائح والقوانين ----------
+const LAW_KIND = { nation: 'قانون قومي', state: 'لائحة ولائية', locality: 'أمر محلي' };
+function lawScopeName(level, scope) {
+  if (level === 'nation') return 'جمهورية السودان';
+  if (level === 'state') return `ولاية ${S.STATE_MAP[scope]?.name || ''}`;
+  return `محلية ${S.localityName(scope) || ''}، ولاية ${S.STATE_MAP[String(scope).split(':')[0]]?.name || ''}`;
+}
+// من يصدر ويلغي: الرئيس ورئيس الوزراء للقومي، الوالي للولاية، المعتمد (أو الوالي) للمحلية، والمشرف دائماً
+function canLegislate(user, level, scope) {
+  if (user.is_admin) return true;
+  const off = userOffice(user.id); if (!off) return false;
+  if (level === 'nation') return ['president', 'pm'].includes(off.id);
+  if (level === 'state') return off.id === `wali:${scope}`;
+  if (level === 'locality') return off.id === `mutamad:${scope}` || off.id === `wali:${String(scope).split(':')[0]}`;
+  return false;
+}
+function lawView(l, user) {
+  return { id: l.id, level: l.level, kind: LAW_KIND[l.level], scope: l.scope, scopeName: lawScopeName(l.level, l.scope), number: l.number, year: l.year,
+    title: l.title, body: l.body, issuer: l.issuer_id ? pu(l.issuer_id) : null, issuerTitle: l.issuer_title, status: l.status,
+    repealNote: l.repeal_note, repealedAt: l.repealed_at, createdAt: l.created_at, canRepeal: user ? l.status === 'active' && canLegislate(user, l.level, l.scope) : false };
+}
+const validScope = (level, scope) => level === 'nation' ? scope === 'nation' : level === 'state' ? !!S.STATE_MAP[scope] : level === 'locality' ? !!S.localityName(scope) : false;
+app.get('/api/laws', auth, (req, res) => {
+  const { level = '', scope = '', state = '' } = req.query;
+  const rows = state
+    ? q(`SELECT * FROM laws WHERE (level='state' AND scope=?) OR (level='locality' AND scope LIKE ?) ORDER BY status, level DESC, id DESC`).all(state, state + ':%')
+    : q(`SELECT * FROM laws WHERE (?='' OR level=?) AND (?='' OR scope=?) ORDER BY status, id DESC LIMIT 200`).all(level, level, scope, scope);
+  res.json({ laws: rows.map(l => lawView(l, req.user)), canIssue: level && scope ? canLegislate(req.user, level, scope) : state ? canLegislate(req.user, 'state', state) : false });
 });
-app.post('/api/kumsari/draft', auth, async (req, res) => {
-  const room = getRoom.get(req.body?.room_id);
-  if (!canAccessRoom(room, req.user)) return fail(res, 'لا يمكنك الوصول لهذا النقاش', 403);
-  try { res.json(await Kumsari.draftFromRoom(req.user, pu, room.id)); } catch (e) { kErr(res, e); }
+app.get('/api/laws/:id', auth, (req, res) => {
+  const l = q(`SELECT * FROM laws WHERE id=?`).get(req.params.id); if (!l) return fail(res, 'اللائحة غير موجودة', 404);
+  res.json(lawView(l, req.user));
 });
-app.post('/api/kumsari/improve', auth, async (req, res) => {
-  try { res.json(await Kumsari.improveDraft(req.user, pu, req.body || {})); } catch (e) { kErr(res, e); }
+app.post('/api/laws', auth, (req, res) => {
+  const { level, scope, title, body } = req.body || {};
+  if (!validScope(level, scope)) return fail(res, 'جهة الإصدار غير صحيحة');
+  if (!canLegislate(req.user, level, scope)) return fail(res, level === 'nation' ? 'القوانين القومية يصدرها رئيس الدولة أو رئيس الوزراء' : level === 'state' ? 'لوائح الولاية يصدرها واليها' : 'أوامر المحلية يصدرها معتمدها أو والي الولاية', 403);
+  const t = String(title || '').trim().slice(0, 140), b = String(body || '').trim().slice(0, 12000);
+  if (t.length < 5) return fail(res, 'اكتب عنواناً واضحاً، مثل: لائحة تنظيم الأسواق الأسبوعية');
+  if (b.length < 20) return fail(res, 'اكتب نص اللائحة ومواده');
+  const year = new Date().getFullYear();
+  const number = q(`SELECT COALESCE(MAX(number),0)+1 n FROM laws WHERE level=? AND scope=? AND year=?`).get(level, scope, year).n;
+  const off = userOffice(req.user.id);
+  const r = q(`INSERT INTO laws (level, scope, number, year, title, body, issuer_id, issuer_title, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run(level, scope, number, year, t, b, req.user.id, off?.title || 'مشرف التطبيق', now());
+  const room = level === 'nation' ? 'nation' : level === 'state' ? `state:${scope}` : `loc:${scope}`;
+  postMessage(room, null, 'system', `📜 صدر ${LAW_KIND[level]} رقم ${number} لسنة ${year}: ${t}`);
+  res.json(lawView(q(`SELECT * FROM laws WHERE id=?`).get(r.lastInsertRowid), req.user));
 });
+app.post('/api/laws/:id/repeal', auth, (req, res) => {
+  const l = q(`SELECT * FROM laws WHERE id=?`).get(req.params.id); if (!l) return fail(res, 'اللائحة غير موجودة', 404);
+  if (l.status !== 'active') return fail(res, 'ملغاة من قبل');
+  if (!canLegislate(req.user, l.level, l.scope)) return fail(res, 'الإلغاء لصاحب المنصب المختص', 403);
+  q(`UPDATE laws SET status='repealed', repealed_by=?, repeal_note=?, repealed_at=? WHERE id=?`).run(req.user.id, String(req.body?.note || '').slice(0, 500), now(), l.id);
+  const room = l.level === 'nation' ? 'nation' : l.level === 'state' ? `state:${l.scope}` : `loc:${l.scope}`;
+  postMessage(room, null, 'system', `أُلغي ${LAW_KIND[l.level]} رقم ${l.number} لسنة ${l.year}: ${l.title}`);
+  res.json(lawView(q(`SELECT * FROM laws WHERE id=?`).get(l.id), req.user));
+});
+
+// ---------- الكمساري: محرك داخلي يقرأ بيانات التطبيق ----------
+const kumsariCtx = { q, pu, S, officeHolder, userOffice, online, calls: () => calls, STATUS, deciders, lawView, isPublic: (c) => isPublic(c) };
+app.post('/api/kumsari/ask', auth, (req, res) => {
+  if (limited('kq:' + req.user.id, 40, 60e3)) return fail(res, 'أسئلة كثيرة في دقيقة، تمهّل قليلاً', 429);
+  try { res.json(Kumsari.ask(kumsariCtx, req.user, String(req.body?.q || ''))); }
+  catch (e) { console.error('kumsari', e); fail(res, 'ما فهمت السؤال، جرّب صياغة أخرى', 500); }
+});
+app.post('/api/kumsari/check', auth, (req, res) => res.json(Kumsari.checkDraft(req.body || {})));
 
 // ---------- الإشعارات ----------
 app.get('/api/push/key', (req, res) => res.json({ key: Push.publicKey }));

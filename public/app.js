@@ -34,7 +34,7 @@
     river: '<svg width="26" height="26" viewBox="0 0 32 32"><path d="M5 22c5-6 9 2 14-4s7-7 7-7" stroke="#C8891E" stroke-width="3.2" fill="none" stroke-linecap="round"/><circle cx="26" cy="11" r="2.6" fill="#F0C56E"/></svg>',
   };
 
-  const App = window.App = { me: null, meta: null, socket: null, inbox: 0, live: [], room: null, callSheetMin: false };
+  const App = window.App = { views: {}, me: null, meta: null, socket: null, inbox: 0, live: [], room: null, callSheetMin: false };
   App.toast = (text, ms = 3500) => { const el = document.createElement('div'); el.className = 'toast'; el.textContent = text; $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms); };
 
   async function api(path, opts = {}) {
@@ -113,7 +113,7 @@
     $('#tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); };
     $('#whoBtn').onclick = () => go('me');
     $('#bellBtn').onclick = () => go('results', 'inbox');
-    $('#kBtn').onclick = () => { App.kContext = null; go('kumsari'); };
+    $('#kBtn').onclick = () => go('kumsari');
     renderWho();
   }
   function renderWho() {
@@ -328,18 +328,9 @@
     const p = e.target.closest('[data-pin]'); if (p) { try { App.room = { ...App.room, ...(await post(`/api/rooms/${encodeURIComponent(App.room.id)}/moderate`, { action: 'pin', message_id: Number(p.dataset.pin) })) }; renderPinned(); App.toast('ثُبّتت الرسالة أعلى الساحة'); } catch (err) { App.toast(err.message); } }
   }
   function scrollBottom() { const m = $('#msgs'); if (m) m.scrollTop = m.scrollHeight; }
-  async function kumsariDraft(room) {
-    modal('الكمساري يقرأ النقاش', `<div class="ring">${`<span class="av lg" style="background:var(--gum);color:var(--night)">${ICON.bus}</span>`}<p>يقرأ الكمساري آخر الرسائل ويكتب خلاصة ما اتفقتم عليه…</p></div>`);
-    try {
-      const d = await post('/api/kumsari/draft', { room_id: room.id });
-      resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined, draft: d });
-      App.toast('هذه مسودة الكمساري. راجعها وعدّلها قبل النشر');
-    } catch (e) { closeModal(); App.toast(e.message, 6000); }
-  }
   function roomMenu(room) {
     const items = [];
-    if (room.kind !== 'dm') items.push(['kdraft', '✨ الكمساري يلخّص النقاش ويكتب النتيجة'], ['result', 'اكتب نتيجة بنفسك']);
-    items.push(['kask', 'اسأل الكمساري عن هذا النقاش']);
+    if (room.kind !== 'dm') items.push(['result', 'اكتب نتيجة من هذا النقاش']);
     if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ عضواً إلى المجموعة']);
     if (room.kind === 'group' || room.kind === 'dm') items.push(['members', `الأعضاء (${room.memberCount})`]);
     if (room.canModerate && room.kind !== 'dm') items.push([room.locked ? 'unlock' : 'lock', room.locked ? 'افتح الكتابة في الساحة' : 'أوقف الكتابة مؤقتاً'], ['unpin', 'ألغِ تثبيت الرسالة']);
@@ -348,9 +339,7 @@
       root.onclick = async (e) => {
         const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
         try {
-          if (a === 'kdraft') { closeModal(); kumsariDraft(room); }
-          else if (a === 'kask') { closeModal(); App.kContext = { room: room.id, label: room.name }; go('kumsari'); }
-          else if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
+          if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
           else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
           else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن، ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
           else if (a === 'leave') { await post(`/api/groups/${encodeURIComponent(room.id)}/leave`); closeModal(); go('rooms'); }
@@ -511,17 +500,20 @@
         <label class="field"><span>التفاصيل</span><textarea name="body" required rows="8" placeholder="المشكلة:&#10;الحل المقترح:&#10;ما نحتاجه (تمويل، معدات، قرار):&#10;الأثر المتوقع على اقتصاد المنطقة:"></textarea></label>
         <div id="kTips"></div>
         <p class="err" id="rErr"></p>
-        <div style="display:flex;gap:8px"><button type="button" class="btn quiet" id="kImprove" style="flex:1">${ICON.spark} رتّبها مع الكمساري</button><button class="btn gum" style="flex:1">انشر النتيجة للنقاش</button></div>
+        <div style="display:flex;gap:8px"><button type="button" class="btn quiet" id="kImprove" style="flex:1">${ICON.bus} افحصها مع الكمساري</button><button class="btn gum" style="flex:1">انشر النتيجة للنقاش</button></div>
       </form>`, (root) => {
       const f = $('#rForm', root);
       const fill = (d) => { if (d.title) f.title.value = d.title; if (d.sector) f.sector.value = d.sector; if (d.summary) f.summary.value = d.summary; if (d.body) f.body.value = d.body;
         $('#kTips').innerHTML = d.tips?.length ? `<div class="ktips"><b>${ICON.bus} نصائح الكمساري قبل التقديم</b><ul>${d.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''; };
       if (pre.draft) fill(pre.draft);
       $('#kImprove').onclick = async () => {
-        const btn = $('#kImprove'); btn.disabled = true; btn.innerHTML = 'الكمساري يكتب…';
-        try { fill(await post('/api/kumsari/improve', Object.fromEntries(new FormData(f)))); App.toast('رتّبها الكمساري. راجعها وعدّل ما تريد قبل النشر'); }
-        catch (err) { $('#rErr').textContent = err.message; }
-        btn.disabled = false; btn.innerHTML = `${ICON.spark} رتّبها مع الكمساري`;
+        try {
+          const d = await post('/api/kumsari/check', Object.fromEntries(new FormData(f)));
+          if (d.template && !f.body.value.trim()) f.body.value = d.template;
+          const secName = d.sector && App.meta.ministries.find(m => m.id === d.sector)?.sector;
+          fill({ tips: d.tips.concat(secName ? [`يبدو أن القطاع الأنسب: ${secName}`] : []) });
+          if (d.sector) { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm quiet'; b.textContent = `اختر قطاع ${secName}`; b.onclick = () => { f.sector.value = d.sector; b.remove(); }; $('#kTips .ktips').appendChild(b); }
+        } catch (err) { $('#rErr').textContent = err.message; }
       };
       $('#rForm', root).onsubmit = async (e) => {
         e.preventDefault();
@@ -559,7 +551,7 @@
         <button class="btn ${r.iSupport ? '' : 'ghost'}" id="supBtn">${r.iSupport ? '✓ أؤيد' : 'أؤيد هذه النتيجة'} (${r.support})</button>
         ${r.status === 'open' && r.author.id === App.me.id ? `<button class="btn gum" id="submitBtn">قدّمها للمعتمد</button>` : ''}
         ${r.sourceRoom ? `<button class="btn quiet" id="srcBtn">افتح النقاش الأصلي</button>` : ''}
-        <button class="btn quiet" id="kRes">${ICON.spark} اسأل الكمساري</button>
+        <button class="btn quiet" id="kRes">${ICON.bus} اسأل الكمساري</button>
         ${r.author.id !== App.me.id ? '<button class="btn sm ghost" id="repRes" style="align-self:center">إبلاغ</button>' : ''}
       </div>
       ${r.canDecide ? `<div class="decide"><h3>${implStage ? 'متابعة التنفيذ بيدك' : 'القرار بيدك'}</h3>
@@ -575,7 +567,7 @@
     $('#supBtn').onclick = async () => { await post(`/api/results/${id}/support`); viewResult(id); };
     $('#submitBtn') && ($('#submitBtn').onclick = async () => { try { await post(`/api/results/${id}/submit`); App.toast('قُدّمت النتيجة إلى المعتمد'); viewResult(id); } catch (e) { App.toast(e.message); } });
     $('#srcBtn') && ($('#srcBtn').onclick = () => go('room', r.sourceRoom));
-    $('#kRes').onclick = () => { App.kContext = { result: r.id, label: r.title }; go('kumsari'); };
+    $('#kRes').onclick = () => { App.kPrefill = `أين وصلت النتيجة رقم ${r.id}`; go('kumsari'); };
     $('#repRes') && ($('#repRes').onclick = () => reportModal('result', r.id));
     main().querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
       try { await post(`/api/results/${id}/decide`, { action: b.dataset.dec, note: $('#decNote').value }); refreshMe(); viewResult(id); }
@@ -618,6 +610,8 @@
       <div class="grid2">${head(pres)}${head(pm)}</div>
       <div class="section-title"><h3>مجلس الوزراء</h3></div>
       <div class="list">${ministers.map(h => seat(h)).join('')}</div>
+      <div class="section-title"><h3>القوانين القومية</h3><span id="natLawBtn"></span></div>
+      <div id="natLaws"><p class="muted">جارِ التحميل…</p></div>
       <div class="section-title"><h3>الولايات الثماني عشرة</h3></div>
       <p class="muted small" style="margin-top:-6px">كل ولاية تحكم نفسها. إذا عجزت عن أمر، يرفعه الوالي إلى المركز.</p>
       <div class="grid2">${g.states.map(s => `<button class="state-tile" data-state="${s.id}"><div class="n">${esc(s.name)}</div><div class="w">${s.wali.holder ? 'الوالي: ' + esc(s.wali.holder.name) : 'الوالي: شاغر'}</div><div class="small muted">${s.filled} من ${s.total} معتمدين</div><div class="bar"><i style="width:${Math.round(100 * s.filled / s.total)}%"></i></div></button>`).join('')}</div>
@@ -625,6 +619,7 @@
     bindPeople(main().firstElementChild, users);
     main().onclick = (e) => { const s = e.target.closest('[data-state]'); if (s) go('gov', 'state', s.dataset.state); };
     $('#elBtn').onclick = () => go('elections');
+    loadLaws({ level: 'nation', scope: 'nation' }, $('#natLaws'), $('#natLawBtn'), 'nation', 'nation');
   }
   async function viewState(sid) {
     loading();
@@ -635,14 +630,67 @@
       <div class="section-title"><h2>ولاية ${esc(s.name)}</h2><span class="small muted">العاصمة ${esc(s.capital)}، ${s.citizens} مواطن</span></div>
       <div class="list" style="margin-bottom:8px">${seat(s.wali)}</div>
       <button class="btn sm quiet" data-goroom="state:${s.id}">ادخل ساحة الولاية</button>
+      <div class="section-title"><h3>لوائح الولاية وأوامر المحليات</h3><span id="stLawBtn"></span></div>
+      <div id="stLaws"><p class="muted">جارِ التحميل…</p></div>
       <div class="section-title"><h3>المحليات ومعتمدوها</h3></div>
       <div class="list">${s.localities.map(l => `${seat(l)}<div style="padding:0 14px 10px;margin-top:-6px;border-bottom:1px solid var(--line)" class="small muted">${l.citizens} مواطن، <a href="#/room/${encodeURIComponent('loc:' + l.id)}">ساحة محلية ${esc(l.name)}</a></div>`).join('')}</div>
     `);
     const users = {}; [s.wali, ...s.localities].forEach(h => h.holder && (users[h.holder.id] = h.holder));
     bindPeople(main().firstElementChild, users);
     main().onclick = (e) => { const g = e.target.closest('[data-goroom]'); if (g) go('room', g.dataset.goroom); };
+    loadLaws({ state: s.id }, $('#stLaws'), $('#stLawBtn'), 'state', s.id, s);
   }
   App.viewGov = viewGov;
+
+  // ======================= اللوائح والقوانين =======================
+  const LAW_WORD = { nation: 'قانون', state: 'لائحة', locality: 'أمر محلي' };
+  async function loadLaws(query, box, btnBox, level, scope, stateData) {
+    const d = await api('/api/laws?' + new URLSearchParams(query));
+    const myOff = App.me.office?.id || '';
+    // من يحق له الإصدار هنا: الوالي/المشرف للولاية، والمعتمد لمحليته
+    const opts = [];
+    if (d.canIssue) opts.push([level, scope]);
+    if (stateData && myOff.startsWith('mutamad:' + stateData.id + ':')) opts.push(['locality', myOff.slice(8)]);
+    if (stateData && (d.canIssue)) stateData.localities.forEach(l => opts.push(['locality', l.id]));
+    if (btnBox && opts.length) { btnBox.innerHTML = `<button class="btn sm gum">${level === 'nation' ? 'أصدر قانوناً' : 'أصدر لائحة'}</button>`; btnBox.firstChild.onclick = () => lawForm(opts, stateData); }
+    box.innerHTML = d.laws.length ? `<div class="list">${d.laws.map(l => `<button class="row" data-law="${l.id}"><span class="av" style="background:${l.status === 'active' ? 'var(--gum-soft)' : '#E7EBE4'};color:#8A5B0D;border-radius:10px">📜</span><span class="grow"><span class="title">${esc(l.title)}</span><span class="sub">${LAW_WORD[l.level]} رقم ${l.number} لسنة ${l.year}${l.level === 'locality' && level !== 'locality' ? '، ' + esc(l.scopeName.split('،')[0]) : ''}${l.status !== 'active' ? '، ملغاة' : ''}</span></span>${ICON.chev}</button>`).join('')}</div>`
+      : `<div class="list empty small">${level === 'nation' ? 'لم يصدر قانون قومي بعد. يصدره رئيس الدولة أو رئيس الوزراء.' : 'لم تصدر لوائح بعد. يصدرها الوالي، ويصدر المعتمد أوامر محليته.'}</div>`;
+    box.onclick = (e) => { const b = e.target.closest('[data-law]'); if (b) go('law', b.dataset.law); };
+  }
+  function lawForm(opts, stateData) {
+    const label = ([lv, sc]) => lv === 'nation' ? 'قانون قومي' : lv === 'state' ? `لائحة ولاية ${stateData?.name || ''}` : `أمر محلي — محلية ${stateData?.localities.find(l => l.id === sc)?.name || ''}`;
+    modal('إصدار ' + (opts[0][0] === 'nation' ? 'قانون' : 'لائحة'), `
+      <form id="lawForm">
+        ${opts.length > 1 ? `<label class="field"><span>نوع الإصدار</span><select name="target">${opts.map((o, i) => `<option value="${i}">${esc(label(o))}</option>`).join('')}</select></label>` : `<p class="muted small" style="margin-top:0">${esc(label(opts[0]))}</p>`}
+        <label class="field"><span>العنوان</span><input type="text" name="title" required maxlength="140" placeholder="مثال: لائحة تنظيم الأسواق الأسبوعية"></label>
+        <label class="field"><span>النص والمواد</span><textarea name="body" rows="10" required placeholder="المادة (1): …&#10;المادة (2): …&#10;المادة (3): يُعمل بهذه اللائحة من تاريخ صدورها."></textarea></label>
+        <p class="err" id="lawErr"></p><button class="btn block gum">أصدرها</button>
+      </form>`, (root) => {
+      $('#lawForm', root).onsubmit = async (e) => {
+        e.preventDefault(); const f = e.target; const [level, scope] = opts[Number(f.target?.value || 0)];
+        try { const l = await post('/api/laws', { level, scope, title: f.title.value, body: f.body.value }); closeModal(); App.toast('صدرت وأُعلنت في الساحة'); go('law', l.id); }
+        catch (err) { $('#lawErr').textContent = err.message; }
+      };
+    });
+  }
+  App.views.law = async function (id) {
+    loading();
+    let l; try { l = await api('/api/laws/' + id); } catch (e) { page(`<div class="empty">${esc(e.message)}</div>`); return; }
+    page(`<button class="back" onclick="history.back()">${ICON.back} رجوع</button>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><span class="status ${l.status === 'active' ? 'approved_state' : 'rejected'}">${l.status === 'active' ? 'سارية' : 'ملغاة'}</span><span class="small muted">${esc(l.kind)} رقم ${l.number} لسنة ${l.year}</span></div>
+      <h2 style="font-size:23px">${esc(l.title)}</h2>
+      <div class="origin" style="margin:4px 0 14px">${esc(l.scopeName)}، أصدرها ${esc(l.issuer?.name || '')} (${esc(l.issuerTitle || '')}) في ${fmtDate(l.createdAt)}</div>
+      <div class="result-body law-body">${esc(l.body)}</div>
+      ${l.status !== 'active' ? `<p class="small" style="color:var(--karkade)">أُلغيت في ${fmtDate(l.repealedAt)}${l.repealNote ? `: «${esc(l.repealNote)}»` : ''}</p>` : ''}
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn quiet" id="lawK">${ICON.bus} اسأل الكمساري عن لوائح ${l.level === 'nation' ? 'السودان' : esc(l.scopeName.split('،').pop().trim())}</button>
+        ${l.canRepeal ? '<button class="btn red" id="lawRepeal">ألغِ هذه اللائحة</button>' : ''}
+      </div>`);
+    $('#lawK').onclick = () => { App.kPrefill = l.level === 'nation' ? 'القوانين القومية' : `لوائح ${l.scopeName.split('،').pop().trim()}`; go('kumsari'); };
+    $('#lawRepeal') && ($('#lawRepeal').onclick = () => modal('إلغاء اللائحة', `<label class="field"><span>سبب الإلغاء</span><input type="text" id="rpNote" maxlength="300"></label><button class="btn block red" id="rpGo">ألغِها</button>`, (root) => {
+      $('#rpGo', root).onclick = async () => { try { await post(`/api/laws/${l.id}/repeal`, { note: $('#rpNote').value }); closeModal(); App.views.law(l.id); } catch (e) { App.toast(e.message); } };
+    }));
+  };
   function nominateModal(officeId, title) {
     modal('ترشح لمنصب ' + (title || ''), `
       <p class="muted small" style="margin-top:0">يفتح ترشحك باب الاقتراع ${App.meta.electionHours} ساعة. يفوز صاحب أكثر الأصوات ويشغل المنصب ${App.meta.termDays} يوماً.</p>
