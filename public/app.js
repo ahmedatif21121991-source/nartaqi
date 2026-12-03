@@ -29,6 +29,8 @@
     lock: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
     add: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6"/></svg>',
     chev: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 6l-6 6 6 6"/></svg>',
+    bus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M3 11h18M8 4v7M16 4v7"/><circle cx="7.5" cy="19.5" r="1.5"/><circle cx="16.5" cy="19.5" r="1.5"/></svg>',
+    spark: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7z"/><path d="M19 15l.9 2.6L22.5 18l-2.6.9L19 21.5l-.9-2.6L15.5 18l2.6-.4z"/></svg>',
     river: '<svg width="26" height="26" viewBox="0 0 32 32"><path d="M5 22c5-6 9 2 14-4s7-7 7-7" stroke="#C8891E" stroke-width="3.2" fill="none" stroke-linecap="round"/><circle cx="26" cy="11" r="2.6" fill="#F0C56E"/></svg>',
   };
 
@@ -71,6 +73,7 @@
         ${mode === 'register' ? `
         <label class="field"><span>ولايتك</span><select name="state" required><option value="">اختر الولاية</option>${states.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
         <label class="field"><span>محليتك — تصوّت فيها وتترشح لمنصب معتمدها</span><select name="locality" required disabled><option value="">اختر الولاية أولاً</option></select></label>` : ''}
+        ${mode === 'register' ? `<label class="check"><input type="checkbox" name="accept_terms" value="1" required> <span>أوافق على <a href="/terms" target="_blank">شروط الاستخدام</a> و<a href="/privacy" target="_blank">سياسة الخصوصية</a>، وعمري 18 عاماً أو أكثر</span></label>` : ''}
         <p class="err" id="authErr"></p>
         <button class="btn block gum" type="submit">${mode === 'login' ? 'ادخل التطبيق' : 'أنشئ حسابي وادخل كمواطن'}</button>
       </form>
@@ -99,6 +102,7 @@
       <header class="top">
         <div class="brand">${ICON.river}<span>شمارات سودانية</span></div>
         <button class="who" id="whoBtn" aria-label="ملفي"></button>
+        <button class="bell kbtn" id="kBtn" aria-label="الكمساري — المساعد الذكي">${ICON.bus}</button>
         <button class="bell" id="bellBtn" aria-label="طلبات تنتظر قرارك">${ICON.bell}<span class="dot hidden" id="bellDot"></span></button>
       </header>
       <main id="main"></main>
@@ -109,6 +113,7 @@
     $('#tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); };
     $('#whoBtn').onclick = () => go('me');
     $('#bellBtn').onclick = () => go('results', 'inbox');
+    $('#kBtn').onclick = () => { App.kContext = null; go('kumsari'); };
     renderWho();
   }
   function renderWho() {
@@ -138,7 +143,7 @@
     const [tab = 'rooms', ...rest] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
     document.querySelectorAll('#tabs [data-tab]').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab || (tab === 'room' && b.dataset.tab === 'rooms') || (tab === 'result' && b.dataset.tab === 'results') ? 'page' : 'false'));
     if (tab !== 'room' && App.room) { App.socket.emit('room:leave', App.room.id); App.room = null; }
-    const views = { rooms: viewRooms, room: viewRoom, live: viewLive, results: viewResults, result: viewResult, gov: viewGov, players: viewPlayers, me: viewMe, elections: viewElections };
+    const views = { rooms: viewRooms, room: viewRoom, live: viewLive, results: viewResults, result: viewResult, gov: viewGov, players: viewPlayers, me: viewMe, elections: viewElections, ...App.views };
     (views[tab] || viewRooms)(...rest);
   }
   const main = () => $('#main');
@@ -166,7 +171,7 @@
         ${r.liveCall ? '<span class="live-pill">مباشر</span>' : ''}
       </button>`;
     page(`
-      ${installBannerHtml()}
+      ${installBannerHtml()}${pushCardHtml()}
       <div class="section-title"><h2>ساحاتك</h2><button class="btn sm quiet" id="browseBtn">ساحات الولايات الأخرى</button></div>
       ${d.squares.slice().reverse().map(sq).join('')}
       <div class="section-title"><h2>مجموعاتك ومحادثاتك</h2><button class="btn sm" id="newGroup">مجموعة جديدة</button></div>
@@ -177,6 +182,7 @@
     $('#newGroup').onclick = newGroupModal;
     $('#browseBtn').onclick = browseModal;
     $('#installBanner') && bindInstall($('#installBanner'));
+    $('#pushCard') && ($('#pushCard').onclick = (e) => { if (e.target.closest('[data-push]')) enablePush(); if (e.target.closest('[data-pushx]')) { store.set('pushDismissed', '1'); $('#pushCard').remove(); } });
     loadUnread();
   }
   async function browseModal() {
@@ -308,21 +314,32 @@
     if (m.kind === 'result') return `<button class="msg-result" data-result="${m.refId}" data-id="${m.id}">${ICON.results}<span style="flex:1"><b>${esc(m.body)}</b><br><span class="small muted">اضغط لقراءة النتيجة والتعليق عليها</span></span></button>`;
     const mine = m.user?.id === App.me.id;
     const canDel = mine || App.room?.canModerate;
+    if (!mine && m.user && (App.blocks || []).includes(m.user.id)) return `<div class="msg-system" data-id="${m.id}">رسالة من عضو حظرته</div>`;
     return `<div class="msg ${mine ? 'me' : ''}" data-id="${m.id}">
       ${!mine ? `<div class="who-line"><b>${esc(m.user?.name || '')}</b>${stamp(m.user?.office)}${m.user && !m.user.office && App.room?.kind !== 'locality' ? `<span>${esc(m.user.localityName || '')}</span>` : ''}</div>` : ''}
       <div class="bubble">${m.deleted ? '<span class="deleted">حُذفت هذه الرسالة</span>' : m.kind === 'voice' ? `<audio controls preload="none" src="${esc(m.audio)}"></audio><span class="voice-dur">🎙 ${Math.floor((m.duration || 0) / 60)}:${String(Math.round(m.duration || 0) % 60).padStart(2, '0')}</span>` : esc(m.body)}<span class="time">${fmtTime(m.at)}</span></div>
-      ${!m.deleted && (canDel || App.room?.canModerate) ? `<div class="msg-actions">${App.room?.canModerate && App.room.kind !== 'dm' ? `<button data-pin="${m.id}">تثبيت</button>` : ''}${canDel ? `<button data-del="${m.id}">حذف</button>` : ''}</div>` : ''}
+      ${!m.deleted ? `<div class="msg-actions">${App.room?.canModerate && App.room.kind !== 'dm' ? `<button data-pin="${m.id}">تثبيت</button>` : ''}${canDel ? `<button data-del="${m.id}">حذف</button>` : ''}${!mine ? `<button data-report="${m.id}">إبلاغ</button>` : ''}</div>` : ''}
     </div>`;
   }
   async function onMsgClick(e) {
     const r = e.target.closest('[data-result]'); if (r) return go('result', r.dataset.result);
+    const rp = e.target.closest('[data-report]'); if (rp) return reportModal('message', rp.dataset.report);
     const d = e.target.closest('[data-del]'); if (d) { try { await post(`/api/messages/${d.dataset.del}/delete`); } catch (err) { App.toast(err.message); } return; }
     const p = e.target.closest('[data-pin]'); if (p) { try { App.room = { ...App.room, ...(await post(`/api/rooms/${encodeURIComponent(App.room.id)}/moderate`, { action: 'pin', message_id: Number(p.dataset.pin) })) }; renderPinned(); App.toast('ثُبّتت الرسالة أعلى الساحة'); } catch (err) { App.toast(err.message); } }
   }
   function scrollBottom() { const m = $('#msgs'); if (m) m.scrollTop = m.scrollHeight; }
+  async function kumsariDraft(room) {
+    modal('الكمساري يقرأ النقاش', `<div class="ring">${`<span class="av lg" style="background:var(--gum);color:var(--night)">${ICON.bus}</span>`}<p>يقرأ الكمساري آخر الرسائل ويكتب خلاصة ما اتفقتم عليه…</p></div>`);
+    try {
+      const d = await post('/api/kumsari/draft', { room_id: room.id });
+      resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined, draft: d });
+      App.toast('هذه مسودة الكمساري. راجعها وعدّلها قبل النشر');
+    } catch (e) { closeModal(); App.toast(e.message, 6000); }
+  }
   function roomMenu(room) {
     const items = [];
-    if (room.kind !== 'dm') items.push(['result', 'اكتب نتيجة من هذا النقاش']);
+    if (room.kind !== 'dm') items.push(['kdraft', '✨ الكمساري يلخّص النقاش ويكتب النتيجة'], ['result', 'اكتب نتيجة بنفسك']);
+    items.push(['kask', 'اسأل الكمساري عن هذا النقاش']);
     if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ عضواً إلى المجموعة']);
     if (room.kind === 'group' || room.kind === 'dm') items.push(['members', `الأعضاء (${room.memberCount})`]);
     if (room.canModerate && room.kind !== 'dm') items.push([room.locked ? 'unlock' : 'lock', room.locked ? 'افتح الكتابة في الساحة' : 'أوقف الكتابة مؤقتاً'], ['unpin', 'ألغِ تثبيت الرسالة']);
@@ -331,7 +348,9 @@
       root.onclick = async (e) => {
         const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
         try {
-          if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
+          if (a === 'kdraft') { closeModal(); kumsariDraft(room); }
+          else if (a === 'kask') { closeModal(); App.kContext = { room: room.id, label: room.name }; go('kumsari'); }
+          else if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
           else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
           else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن، ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
           else if (a === 'leave') { await post(`/api/groups/${encodeURIComponent(room.id)}/leave`); closeModal(); go('rooms'); }
@@ -481,7 +500,7 @@
   }
   function resultForm(pre) {
     const me = App.me;
-    const myState = App.meta.states.find(s => s.id === me.state);
+    const myState = App.meta.states.find(s => s.id === (pre.locality ? pre.locality.split(':')[0] : me.state)) || App.meta.states.find(s => s.id === me.state);
     modal('نتيجة جديدة', `
       <p class="muted small" style="margin-top:0">النتيجة خلاصة نقاشكم مكتوبة نصاً. تُطرح أولاً لكل الأعضاء للتأييد والتعليق، ثم تقدّمها لمعتمد المحلية.</p>
       <form id="rForm">
@@ -490,9 +509,20 @@
         <label class="field"><span>المحلية التي صدرت منها</span><select name="locality">${myState.localities.map(l => `<option value="${l.id}" ${l.id === (pre.locality || me.locality) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
         <label class="field"><span>ملخص في سطر</span><input type="text" name="summary" maxlength="300" placeholder="الفكرة باختصار"></label>
         <label class="field"><span>التفاصيل</span><textarea name="body" required rows="8" placeholder="المشكلة:&#10;الحل المقترح:&#10;ما نحتاجه (تمويل، معدات، قرار):&#10;الأثر المتوقع على اقتصاد المنطقة:"></textarea></label>
+        <div id="kTips"></div>
         <p class="err" id="rErr"></p>
-        <button class="btn block gum">انشر النتيجة للنقاش</button>
+        <div style="display:flex;gap:8px"><button type="button" class="btn quiet" id="kImprove" style="flex:1">${ICON.spark} رتّبها مع الكمساري</button><button class="btn gum" style="flex:1">انشر النتيجة للنقاش</button></div>
       </form>`, (root) => {
+      const f = $('#rForm', root);
+      const fill = (d) => { if (d.title) f.title.value = d.title; if (d.sector) f.sector.value = d.sector; if (d.summary) f.summary.value = d.summary; if (d.body) f.body.value = d.body;
+        $('#kTips').innerHTML = d.tips?.length ? `<div class="ktips"><b>${ICON.bus} نصائح الكمساري قبل التقديم</b><ul>${d.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''; };
+      if (pre.draft) fill(pre.draft);
+      $('#kImprove').onclick = async () => {
+        const btn = $('#kImprove'); btn.disabled = true; btn.innerHTML = 'الكمساري يكتب…';
+        try { fill(await post('/api/kumsari/improve', Object.fromEntries(new FormData(f)))); App.toast('رتّبها الكمساري. راجعها وعدّل ما تريد قبل النشر'); }
+        catch (err) { $('#rErr').textContent = err.message; }
+        btn.disabled = false; btn.innerHTML = `${ICON.spark} رتّبها مع الكمساري`;
+      };
       $('#rForm', root).onsubmit = async (e) => {
         e.preventDefault();
         try { const r = await post('/api/results', { ...Object.fromEntries(new FormData(e.target)), source_room: pre.source_room }); closeModal(); go('result', r.id); App.toast('نُشرت النتيجة. قدّمها للمعتمد عندما تكتمل الآراء'); }
@@ -529,6 +559,8 @@
         <button class="btn ${r.iSupport ? '' : 'ghost'}" id="supBtn">${r.iSupport ? '✓ أؤيد' : 'أؤيد هذه النتيجة'} (${r.support})</button>
         ${r.status === 'open' && r.author.id === App.me.id ? `<button class="btn gum" id="submitBtn">قدّمها للمعتمد</button>` : ''}
         ${r.sourceRoom ? `<button class="btn quiet" id="srcBtn">افتح النقاش الأصلي</button>` : ''}
+        <button class="btn quiet" id="kRes">${ICON.spark} اسأل الكمساري</button>
+        ${r.author.id !== App.me.id ? '<button class="btn sm ghost" id="repRes" style="align-self:center">إبلاغ</button>' : ''}
       </div>
       ${r.canDecide ? `<div class="decide"><h3>${implStage ? 'متابعة التنفيذ بيدك' : 'القرار بيدك'}</h3>
         <p class="small" style="margin:0 0 10px;color:#B9C7CE">${implStage ? 'اكتب للمواطنين ما تم على أرض الواقع: الميزانية، المقاول، نسبة الإنجاز. كل تحديث يظهر في مسار النتيجة.' : r.status === 'at_wali' ? 'إن استطاعت الولاية تنفيذها اعتمدها. وإن احتاجت تمويلاً أو قراراً قومياً ارفعها للمركز.' : r.status === 'at_mutamad' ? 'ارفعها للوالي إن كانت مفيدة للمحلية، أو ارفضها مع ذكر السبب.' : 'المركز يساعد الولاية حين تعجز عن التنفيذ وحدها.'}</p>
@@ -543,6 +575,8 @@
     $('#supBtn').onclick = async () => { await post(`/api/results/${id}/support`); viewResult(id); };
     $('#submitBtn') && ($('#submitBtn').onclick = async () => { try { await post(`/api/results/${id}/submit`); App.toast('قُدّمت النتيجة إلى المعتمد'); viewResult(id); } catch (e) { App.toast(e.message); } });
     $('#srcBtn') && ($('#srcBtn').onclick = () => go('room', r.sourceRoom));
+    $('#kRes').onclick = () => { App.kContext = { result: r.id, label: r.title }; go('kumsari'); };
+    $('#repRes') && ($('#repRes').onclick = () => reportModal('result', r.id));
     main().querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
       try { await post(`/api/results/${id}/decide`, { action: b.dataset.dec, note: $('#decNote').value }); refreshMe(); viewResult(id); }
       catch (e) { App.toast(e.message); }
@@ -671,7 +705,7 @@
       const list = await api('/api/players?' + new URLSearchParams(f));
       const users = Object.fromEntries(list.map(u => [u.id, u]));
       $('#plist').innerHTML = list.length ? `<div class="list">${list.map(u => `<div class="row">${av(u)}<span class="grow"><span class="title">${esc(u.name)} ${u.id === App.me.id ? '<span class="small muted">(أنت)</span>' : ''}</span><span class="sub">${u.office ? esc(u.office.title) : `مواطن، ${esc(u.localityName)}، ${esc(u.stateName)}`}</span></span>
-        ${u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="مكالمة صوتية" ${u.online ? '' : 'style="opacity:.4"'}>${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="رسالة">${ICON.msg}</button>` : ''}</div>`).join('')}</div>` : '<div class="empty">لا يوجد أعضاء بهذه التصفية</div>';
+        ${u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="مكالمة صوتية" ${u.online ? '' : 'style="opacity:.4"'}>${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="رسالة">${ICON.msg}</button><button class="icon-btn" data-more="${u.id}" aria-label="المزيد">${ICON.more}</button>` : ''}</div>`).join('')}</div>` : '<div class="empty">لا يوجد أعضاء بهذه التصفية</div>';
       App.plUsers = users;
     };
     let t; $('#pq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { f.q = e.target.value; load(); }, 300); };
@@ -680,6 +714,7 @@
     main().onclick = null;
     $('#plist').addEventListener('click', async (e) => {
       const c = e.target.closest('[data-call]'); if (c) return requestCall(App.plUsers[c.dataset.call]);
+      const mo = e.target.closest('[data-more]'); if (mo) return userMenu(App.plUsers[mo.dataset.more]);
       const d = e.target.closest('[data-dm]'); if (d) { const r = await post('/api/dm', { user_id: Number(d.dataset.dm) }); go('room', r.id); }
     });
     load();
@@ -695,6 +730,54 @@
       load();
     });
   }
+
+  // ======================= الإبلاغ والحظر =======================
+  const REASONS = ['إساءة أو شتم', 'كراهية أو قبلية أو تحريض', 'إزعاج أو إعلانات', 'محتوى غير لائق', 'انتحال شخصية', 'سبب آخر'];
+  function reportModal(kind, id) {
+    modal('إبلاغ مشرف التطبيق', `<p class="muted small" style="margin-top:0">يراجع المشرف البلاغ ويتخذ الإجراء. لا يعرف المبلَّغ عنه من أبلغ.</p>
+      <div class="list">${REASONS.map((r, i) => `<label class="row"><input type="radio" name="rr" value="${esc(r)}" ${i === 0 ? 'checked' : ''}><span class="grow">${r}</span></label>`).join('')}</div>
+      <label class="field" style="margin-top:12px"><span>تفاصيل (اختياري)</span><input type="text" id="rrNote" maxlength="300"></label>
+      <button class="btn block red" id="rrSend">أرسل البلاغ</button>`, (root) => {
+      $('#rrSend', root).onclick = async () => {
+        try { await post('/api/report', { kind, target_id: id, reason: root.querySelector('[name=rr]:checked').value + ($('#rrNote').value ? ' — ' + $('#rrNote').value : '') }); closeModal(); App.toast('وصل البلاغ. شكراً لحرصك على النقاش'); }
+        catch (e) { App.toast(e.message); }
+      };
+    });
+  }
+  function userMenu(u) {
+    const blocked = (App.blocks || []).includes(u.id);
+    modal(u.name, `<div class="list">
+      <button class="row" data-u="report"><span class="grow">إبلاغ عن العضو</span>${ICON.chev}</button>
+      <button class="row" data-u="block"><span class="grow">${blocked ? 'إلغاء الحظر' : 'حظر العضو — لن ترى رسائله ولن يتصل بك'}</span>${ICON.chev}</button></div>`, (root) => {
+      root.onclick = async (e) => {
+        const b = e.target.closest('[data-u]'); if (!b) return;
+        if (b.dataset.u === 'report') return reportModal('user', u.id);
+        try { App.blocks = await post('/api/block', { user_id: u.id, block: !blocked }); closeModal(); App.toast(blocked ? `ألغيت حظر ${u.name}` : `حظرت ${u.name}`); } catch (err) { App.toast(err.message); }
+      };
+    });
+  }
+  async function loadBlocks() { try { App.blocks = await api('/api/blocks'); } catch {} }
+
+  // ======================= إشعارات الجوال =======================
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  async function subscribePush() {
+    const reg = await navigator.serviceWorker.ready;
+    const { key } = await api('/api/push/key');
+    const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4));
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, c => c.charCodeAt(0)) });
+    await post('/api/push/subscribe', { subscription: sub.toJSON() });
+  }
+  async function enablePush() {
+    if (!pushSupported()) return App.toast(isIOS() ? 'على الآيفون ثبّت التطبيق على الشاشة الرئيسية أولاً، ثم فعّل الإشعارات من داخله' : 'متصفحك لا يدعم الإشعارات');
+    const p = await Notification.requestPermission();
+    if (p !== 'granted') return App.toast('لم تسمح بالإشعارات. تقدر تفعّلها لاحقاً من إعدادات المتصفح');
+    try { await subscribePush(); App.toast('تفعّلت الإشعارات'); $('#pushCard')?.remove(); } catch (e) { App.toast('تعذّر تفعيل الإشعارات'); }
+  }
+  function pushCardHtml() {
+    if (!pushSupported() || Notification.permission !== 'default' || store.get('pushDismissed')) return '';
+    return `<div class="install push" id="pushCard">${ICON.bell}<div style="flex:1"><b>فعّل الإشعارات</b><div class="small">تصلك المكالمات والرسائل الخاصة والقرارات حتى والتطبيق مغلق</div></div><button class="btn sm gum" data-push>فعّل</button><button class="icon-btn" data-pushx aria-label="إخفاء" style="color:#fff">✕</button></div>`;
+  }
+  App.enablePush = enablePush;
 
   // ======================= التثبيت على الجوال =======================
   const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -731,7 +814,20 @@
         <label class="field"><span>كلمة المرور الجديدة</span><input type="password" name="new_password" autocomplete="new-password" required dir="ltr" minlength="6"></label>
         <p class="err" id="pwErr"></p><button class="btn">غيّر كلمة المرور</button>
       </form>
+      <div class="section-title"><h3>الإشعارات والخصوصية</h3></div>
+      <div class="list">
+        <div class="row"><span class="grow"><span class="title">إشعارات الجوال</span><span class="sub">${!pushSupported() ? 'غير مدعومة في هذا المتصفح' : Notification.permission === 'granted' ? 'مفعّلة' : Notification.permission === 'denied' ? 'مرفوضة — فعّلها من إعدادات المتصفح' : 'غير مفعّلة'}</span></span>${pushSupported() && Notification.permission === 'default' ? '<button class="btn sm gum" id="pushBtn">فعّل</button>' : ''}</div>
+        <a class="row" href="/privacy" target="_blank" style="text-decoration:none;color:inherit"><span class="grow">سياسة الخصوصية</span>${ICON.chev}</a>
+        <a class="row" href="/terms" target="_blank" style="text-decoration:none;color:inherit"><span class="grow">شروط الاستخدام</span>${ICON.chev}</a>
+        <button class="row" id="delAcc"><span class="grow" style="color:var(--karkade)">حذف حسابي نهائياً</span>${ICON.chev}</button>
+      </div>
       ${m.isAdmin ? '<div id="adminBox"></div>' : ''}`);
+    $('#pushBtn') && ($('#pushBtn').onclick = async () => { await enablePush(); viewMe(); });
+    $('#delAcc').onclick = () => modal('حذف الحساب', `<p>يُحذف اسمك ورسائلك وتعليقاتك ورسائلك الصوتية، وتُخلى مناصبك وترشحاتك. النتائج التي وصلت لصاحب القرار تبقى بدون اسمك. لا يمكن التراجع.</p>
+      <label class="field"><span>اكتب كلمة المرور للتأكيد</span><input type="password" id="delPw" dir="ltr"></label><p class="err" id="delErr"></p>
+      <button class="btn block red" id="delGo">احذف حسابي نهائياً</button>`, (root) => {
+      $('#delGo', root).onclick = async () => { try { await post('/api/me/delete', { password: $('#delPw').value }); store.set('token', null); location.hash = ''; location.reload(); } catch (e) { $('#delErr').textContent = e.message; } };
+    });
     $('#pwForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/me/password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#pwErr').textContent = ''; App.toast('تغيّرت كلمة المرور'); } catch (err) { $('#pwErr').textContent = err.message; } };
     $('#installBtn') && ($('#installBtn').onclick = async () => { App.installEvt.prompt(); await App.installEvt.userChoice; App.installEvt = null; viewMe(); });
     if (m.isAdmin) adminBox();
@@ -755,13 +851,40 @@
       <div class="list">${order.filter(k => d.results[k]).map(k => `<div class="row"><span class="grow">${esc(d.statusNames[k])}</span><b>${d.results[k]}</b></div>`).join('') || '<div class="empty">لا نتائج بعد</div>'}</div>
       <div class="section-title"><h3>الأعضاء حسب الولاية</h3></div>
       <div class="list" style="padding:6px 14px">${d.byState.map(s => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0"><span style="width:96px;flex:none" class="small">${esc(s.name)}</span><span class="bar" style="flex:1;margin:0;height:8px"><i style="width:${Math.round(100 * s.users / max)}%"></i></span><span class="small" style="width:70px;text-align:left">${s.users}، ${s.results} نتيجة</span></div>`).join('')}</div>
+      <div class="section-title"><h3>البلاغات المفتوحة</h3></div>
+      <div id="reportsBox"><p class="muted">جارِ التحميل…</p></div>
+      <div class="section-title"><h3>إيقاف حساب أو إعادته</h3></div>
+      <form id="banForm" class="list" style="padding:14px">
+        <label class="field"><span>اسم المستخدم</span><input type="text" name="username" required dir="ltr"></label>
+        <div style="display:flex;gap:8px"><button class="btn red" name="ban" value="1">أوقف الحساب</button><button class="btn ghost" name="ban" value="0">أعِد الحساب</button></div>
+      </form>
       <div class="section-title"><h3>إعادة تعيين كلمة مرور عضو</h3></div>
       <form id="rpForm" class="list" style="padding:14px">
         <label class="field"><span>اسم المستخدم</span><input type="text" name="username" required dir="ltr"></label>
         <label class="field"><span>كلمة المرور الجديدة</span><input type="text" name="new_password" required dir="ltr" minlength="6"></label>
         <p class="err" id="rpErr"></p><button class="btn red">عيّن كلمة المرور الجديدة</button>
       </form>`;
+    $('#banForm').onsubmit = async (e) => { e.preventDefault(); const ban = e.submitter?.value !== '0'; if (ban && !confirm('إيقاف الحساب يخرجه من التطبيق ويخلي منصبه. متأكد؟')) return; try { await post('/api/admin/ban', { username: e.target.username.value, ban }); App.toast(ban ? 'أُوقف الحساب' : 'أُعيد الحساب'); e.target.reset(); } catch (err) { App.toast(err.message); } };
+    loadReports();
     $('#rpForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/reset-password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#rpErr').textContent = ''; App.toast('عُيّنت كلمة المرور. أرسلها للعضو ليدخل بها'); } catch (err) { $('#rpErr').textContent = err.message; } };
+  }
+
+  async function loadReports() {
+    const list = await api('/api/admin/reports');
+    const box = $('#reportsBox'); if (!box) return;
+    box.innerHTML = list.length ? list.map(r => `<div class="election" data-rep="${r.id}">
+      <div class="small muted">${r.kind === 'message' ? 'رسالة' : r.kind === 'user' ? 'عضو' : 'نتيجة'}، أبلغ ${esc(r.reporter?.name)}، ${fmtDate(r.at)}</div>
+      <div><b>${esc(r.reason || '')}</b></div>
+      <div class="small">ضد: ${esc(r.target?.name || '')} ${r.target?.username ? `<span dir="ltr">@${esc(r.target.username)}</span>` : ''} — ${r.reportsAgainst} بلاغ ضده</div>
+      ${r.message ? `<div class="result-body" style="margin-top:8px;padding:10px">${r.message.deleted ? '<i>محذوفة</i>' : r.message.kind === 'voice' ? `<audio controls src="${esc(r.message.audio)}"></audio>` : esc(r.message.body)}</div>` : ''}
+      ${r.result ? `<a href="#/result/${r.result.id}">${esc(r.result.title)}</a>` : ''}
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${r.message && !r.message.deleted ? '<button class="btn sm" data-ra="delete_message">احذف الرسالة</button>' : ''}<button class="btn sm red" data-ra="ban">أوقف الحساب</button><button class="btn sm ghost" data-ra="dismiss">تجاهل</button></div>
+    </div>`).join('') : '<div class="list empty">لا بلاغات مفتوحة</div>';
+    box.onclick = async (e) => {
+      const b = e.target.closest('[data-ra]'); if (!b) return;
+      if (b.dataset.ra === 'ban' && !confirm('إيقاف الحساب يخرجه من التطبيق ويخلي منصبه. متأكد؟')) return;
+      try { await post(`/api/admin/reports/${b.closest('[data-rep]').dataset.rep}`, { action: b.dataset.ra }); loadReports(); } catch (err) { App.toast(err.message); }
+    };
   }
 
   // ======================= النوافذ =======================
@@ -793,6 +916,7 @@
     s.on('unread:ping', () => loadUnread());
     s.on('notify', (n) => { App.toast(n.text, 5000); if (n.kind === 'result' || n.kind === 'office') refreshMe(); });
     s.on('call:incoming', ({ reqId, from }) => {
+      if ((App.blocks || []).includes(from.id)) return s.emit('call:respond', { reqId, accept: false });
       modal('مكالمة واردة', `<div class="ring">${av(from, 'lg')}<h2>${esc(from.name)}</h2><p class="muted">${from.office ? esc(from.office.title) : `مواطن من ${esc(from.localityName)}، ${esc(from.stateName)}`}<br>يطلب مكالمة صوتية لمناقشة أمور الدولة</p>
         <div style="display:flex;gap:10px;justify-content:center"><button class="btn red" id="decl">اعتذر</button><button class="btn gum" id="acc">${ICON.phone} اقبل</button></div></div>`, (root) => {
         $('#decl', root).onclick = () => { s.emit('call:respond', { reqId, accept: false }); closeModal(); };
@@ -819,7 +943,11 @@
     window.onhashchange = route;
     route();
     loadUnread(); setInterval(loadUnread, 20000);
+    loadBlocks();
+    if (pushSupported() && Notification.permission === 'granted') subscribePush().catch(() => {});
   }
+  App.views = App.views || {};
+  Object.assign(App, { api, post, modal, closeModal, go, esc, av, stamp, ICON, page, main, loading, resultForm, fmtDate, fmtTime, store, route });
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   (async function boot() {
     App.meta = await api('/api/meta');

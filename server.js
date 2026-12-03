@@ -8,6 +8,8 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { q, db, DATA_DIR } = require('./src/db');
 const S = require('./src/sudan');
+const Push = require('./src/push');
+const Kumsari = require('./src/kumsari');
 
 const PORT = process.env.PORT || 3000;
 const ELECTION_HOURS = Number(process.env.ELECTION_HOURS || 48);   // مدة الاقتراع
@@ -19,6 +21,23 @@ const now = () => Date.now();
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });
+app.set('trust proxy', 1);
+// ترويسات الأمان
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN',
+    'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()' });
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=31536000');
+  next();
+});
+// حدود الطلبات: تحمي من التخمين والإغراق
+const buckets = new Map();
+function limited(key, max, windowMs) {
+  const t = now(); const b = buckets.get(key) || { n: 0, reset: t + windowMs };
+  if (t > b.reset) { b.n = 0; b.reset = t + windowMs; }
+  b.n++; buckets.set(key, b);
+  return b.n > max;
+}
+setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t > b.reset) buckets.delete(k); }, 60e3);
 app.use(express.json({ limit: '200kb' }));
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.use('/media', express.static(path.join(DATA_DIR, 'voice'), { maxAge: '30d' }));
@@ -33,7 +52,7 @@ for (const s of S.STATES) {
 
 // ---------- أدوات ----------
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
-const userById = q(`SELECT id, username, display_name, state, locality, is_admin FROM users WHERE id=?`);
+const userById = q(`SELECT id, username, display_name, state, locality, is_admin, banned, deleted FROM users WHERE id=?`);
 const holderOf = q(`SELECT user_id FROM office_holders WHERE office_id=?`);
 const officeOfUser = q(`SELECT office_id FROM office_holders WHERE user_id=?`);
 const online = new Map(); // userId -> Set(socketId)
@@ -44,8 +63,9 @@ function publicUser(u) {
   if (!u) return null;
   const off = userOffice(u.id);
   const st = S.STATE_MAP[u.state];
+  if (u.deleted) return { id: u.id, name: 'حساب محذوف', username: '', state: u.state, stateName: '', locality: u.locality, localityName: '', isAdmin: false, office: null, online: false, deleted: true };
   return {
-    id: u.id, name: u.display_name, username: u.username, state: u.state, stateName: st?.name,
+    id: u.id, name: u.display_name, username: u.username, banned: !!u.banned, state: u.state, stateName: st?.name,
     locality: u.locality, localityName: S.localityName(u.locality), isAdmin: !!u.is_admin,
     office: off ? { id: off.id, title: off.title, level: off.level } : null,
     online: online.has(u.id),
@@ -59,7 +79,8 @@ function auth(req, res, next) {
   const s = t && q(`SELECT user_id FROM sessions WHERE token=?`).get(t);
   if (!s) return fail(res, 'سجّل الدخول أولاً', 401);
   req.user = userById.get(s.user_id);
-  if (!req.user) return fail(res, 'الحساب غير موجود', 401);
+  if (!req.user || req.user.deleted) return fail(res, 'الحساب غير موجود', 401);
+  if (req.user.banned) return fail(res, 'أوقف مشرف التطبيق هذا الحساب لمخالفته شروط الاستخدام', 403);
   next();
 }
 
@@ -113,7 +134,15 @@ function postMessage(roomId, userId, kind, body, extra = {}) {
   }
   return m;
 }
-function notify(userId, payload) { io.to(`user:${userId}`).emit('notify', payload); }
+// إشعار داخل التطبيق، وإشعار على الجوال إن لم يكن العضو متصلاً
+function notify(userId, payload) {
+  io.to(`user:${userId}`).emit('notify', payload);
+  if (!online.has(userId) || payload.push === 'always') {
+    const url = payload.kind === 'result' ? `/#/result/${payload.id}` : payload.room ? `/#/room/${encodeURIComponent(payload.room)}` : payload.kind === 'office' ? '/#/gov' : '/';
+    Push.send(userId, { body: payload.text, url, tag: payload.kind }).catch(() => {});
+  }
+}
+const blockedBetween = (a, b) => !!q(`SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)`).get(a, b, b, a);
 
 // ---------- الحسابات ----------
 app.get('/api/meta', (req, res) => {
@@ -130,6 +159,8 @@ function iceServers() {
 }
 
 app.post('/api/register', (req, res) => {
+  if (limited('reg:' + req.ip, 30, HOUR)) return fail(res, 'تسجيلات كثيرة من هذه الشبكة، حاول بعد قليل', 429);
+  if (!req.body?.accept_terms) return fail(res, 'وافق على شروط الاستخدام وسياسة الخصوصية للمتابعة');
   const { username, password, display_name, state, locality } = req.body || {};
   if (!/^[\w؀-ۿ.]{3,24}$/.test(username || '')) return fail(res, 'اسم المستخدم من 3 إلى 24 حرفاً، بلا مسافات');
   if (!password || password.length < 6) return fail(res, 'كلمة المرور 6 أحرف على الأقل');
@@ -150,8 +181,13 @@ app.post('/api/register', (req, res) => {
 
 app.post('/api/login', (req, res) => {
   const { username, password } = req.body || {};
+  // شبكات الجوال تشارك عنوان الشبكة بين آلاف المستخدمين، فنحسب المحاولات الفاشلة لكل حساب، مع حد عام سخي للعنوان
+  const failKey = 'loginfail:' + req.ip + ':' + String(username || '').toLowerCase();
+  if ((buckets.get(failKey)?.n || 0) >= 8 && now() < buckets.get(failKey).reset) return fail(res, 'محاولات دخول خاطئة كثيرة لهذا الحساب، انتظر ربع ساعة', 429);
+  if (limited('login:' + req.ip, 120, 10 * 60e3)) return fail(res, 'محاولات دخول كثيرة من هذه الشبكة، انتظر قليلاً', 429);
   const u = q(`SELECT * FROM users WHERE username=?`).get(username || '');
-  if (!u || hash(password || '', u.salt) !== u.pass_hash) return fail(res, 'اسم المستخدم أو كلمة المرور غير صحيحة');
+  if (!u || u.deleted || hash(password || '', u.salt) !== u.pass_hash) { limited(failKey, 8, 15 * 60e3); return fail(res, 'اسم المستخدم أو كلمة المرور غير صحيحة'); }
+  if (u.banned) return fail(res, 'أوقف مشرف التطبيق هذا الحساب لمخالفته شروط الاستخدام', 403);
   const token = crypto.randomBytes(24).toString('hex');
   q(`INSERT INTO sessions VALUES (?,?,?)`).run(token, u.id, now());
   res.json({ token, user: pu(u.id) });
@@ -216,7 +252,7 @@ app.get('/api/unread', auth, (req, res) => res.json(unreadFor(req.user)));
 
 app.get('/api/players', auth, (req, res) => {
   const { q: term = '', state = '', onlineOnly } = req.query;
-  let rows = q(`SELECT id FROM users WHERE (display_name LIKE ? OR username LIKE ?) AND (?='' OR state=?) ORDER BY id DESC LIMIT 200`)
+  let rows = q(`SELECT id FROM users WHERE deleted=0 AND banned=0 AND (display_name LIKE ? OR username LIKE ?) AND (?='' OR state=?) ORDER BY id DESC LIMIT 200`)
     .all(`%${term}%`, `%${term}%`, state, state).map(r => pu(r.id));
   if (onlineOnly === '1') rows = rows.filter(u => u.online);
   rows.sort((a, b) => (b.online - a.online) || ((a.office ? 0 : 1) - (b.office ? 0 : 1)));
@@ -408,7 +444,8 @@ app.post('/api/groups/:id/leave', auth, (req, res) => {
 });
 app.post('/api/dm', auth, (req, res) => {
   const other = userById.get(req.body.user_id);
-  if (!other || other.id === req.user.id) return fail(res, 'اختر عضواً آخر');
+  if (!other || other.id === req.user.id || other.deleted) return fail(res, 'اختر عضواً آخر');
+  if (blockedBetween(req.user.id, other.id)) return fail(res, 'لا يمكن مراسلة هذا العضو');
   const [a, b] = [req.user.id, other.id].sort((x, y) => x - y);
   const id = `dm:${a}:${b}`;
   if (!getRoom.get(id)) {
@@ -450,6 +487,7 @@ app.post('/api/rooms/:id/voice', auth, express.raw({ type: () => true, limit: '4
   const room = getRoom.get(req.params.id);
   const err = room ? canPost(room, req.user) : 'القاعة غير موجودة'; if (err) return fail(res, err);
   if (!req.body || req.body.length < 500) return fail(res, 'التسجيل قصير جداً');
+  if (limited('voice:' + req.user.id, 20, 10 * 60e3)) return fail(res, 'رسائل صوتية كثيرة، انتظر قليلاً', 429);
   const type = String(req.get('content-type') || '');
   const ext = type.includes('mp4') || type.includes('aac') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
   const file = crypto.randomBytes(12).toString('hex') + '.' + ext;
@@ -528,6 +566,7 @@ app.get('/api/results/:id', auth, (req, res) => {
 });
 app.post('/api/results', auth, (req, res) => {
   const { title, sector, summary, body, locality, source_room } = req.body || {};
+  if (limited('result:' + req.user.id, 10, DAY)) return fail(res, 'وصلت حد اليوم من النتائج الجديدة (10)', 429);
   const t = String(title || '').trim().slice(0, 120), b = String(body || '').trim().slice(0, 8000);
   if (t.length < 5) return fail(res, 'اكتب عنواناً واضحاً للنتيجة، مثل: دراسة محصول القمح في الولاية الشمالية');
   if (b.length < 30) return fail(res, 'اكتب تفاصيل النتيجة: المشكلة، الحل المقترح، والتكلفة أو الأثر المتوقع');
@@ -656,6 +695,8 @@ io.use((socket, next) => {
   const t = socket.handshake.auth?.token;
   const s = t && q(`SELECT user_id FROM sessions WHERE token=?`).get(t);
   if (!s) return next(new Error('auth'));
+  const u = userById.get(s.user_id);
+  if (!u || u.banned || u.deleted) return next(new Error('auth'));
   socket.uid = s.user_id; next();
 });
 io.on('connection', (socket) => {
@@ -682,6 +723,7 @@ io.on('connection', (socket) => {
     const room = getRoom.get(roomId); const u = me();
     const err = room ? canPost(room, u) : 'القاعة غير موجودة'; if (err) return ack(cb, { error: err });
     const text = String(body || '').trim().slice(0, 2000); if (!text) return ack(cb, { error: 'الرسالة فارغة' });
+    if (limited('msg:' + uid, 12, 15e3)) return ack(cb, { error: 'تمهّل قليلاً، رسائل كثيرة في وقت قصير' });
     const m = postMessage(roomId, uid, 'text', text);
     if (room.kind === 'dm') { const other = room.id.split(':').slice(1).map(Number).find(x => x !== uid); notify(other, { kind: 'dm', room: room.id, text: `${u.display_name}: ${text.slice(0, 60)}` }); }
     ack(cb, { ok: true, msg: m });
@@ -691,11 +733,14 @@ io.on('connection', (socket) => {
   socket.on('call:request', ({ to }, cb) => {
     const target = userById.get(to);
     if (!target || to === uid) return ack(cb, { error: 'اختر عضواً آخر' });
-    if (!online.has(to)) return ack(cb, { error: 'العضو غير متصل الآن. أرسل له رسالة كتابية' });
+    if (blockedBetween(uid, to)) return ack(cb, { error: 'لا يمكن الاتصال بهذا العضو' });
+    if (limited('call:' + uid, 6, 60e3)) return ack(cb, { error: 'طلبات كثيرة، انتظر دقيقة' });
+    if (!online.has(to)) { notify(to, { kind: 'call', text: `${me().display_name} يطلب مكالمة صوتية معك — افتح التطبيق` }); return ack(cb, { error: 'العضو غير متصل الآن. أرسلنا له إشعاراً على جواله ليفتح التطبيق' }); }
     if (userCall(to)) return ack(cb, { error: 'العضو في نقاش صوتي آخر الآن' });
     const reqId = crypto.randomBytes(6).toString('hex');
     requests.set(reqId, { from: uid, to, at: now() });
     io.to(`user:${to}`).emit('call:incoming', { reqId, from: pu(uid) });
+    Push.send(to, { title: 'مكالمة واردة', body: `${me().display_name} يطلب مكالمة صوتية`, url: '/', tag: 'call' }).catch(() => {});
     setTimeout(() => { if (requests.delete(reqId)) { io.to(`user:${uid}`).emit('call:declined', { reqId, reason: 'لم يرد العضو' }); io.to(`user:${to}`).emit('call:cancel', { reqId }); } }, 45e3);
     ack(cb, { reqId });
   });
@@ -776,6 +821,138 @@ io.on('connection', (socket) => {
     }
   });
 });
+
+// ---------- الكمساري ----------
+const kErr = (res, e) => fail(res, e.message, e.code || 500);
+app.get('/api/kumsari/status', auth, (req, res) => res.json(Kumsari.status(req.user)));
+app.post('/api/kumsari/chat', auth, async (req, res) => {
+  const { history, context } = req.body || {};
+  if (context?.room && !canAccessRoom(getRoom.get(context.room), req.user)) return fail(res, 'لا يمكنك الوصول لهذا النقاش', 403);
+  try { res.json({ reply: await Kumsari.chat(req.user, pu, history, context) }); } catch (e) { kErr(res, e); }
+});
+app.post('/api/kumsari/draft', auth, async (req, res) => {
+  const room = getRoom.get(req.body?.room_id);
+  if (!canAccessRoom(room, req.user)) return fail(res, 'لا يمكنك الوصول لهذا النقاش', 403);
+  try { res.json(await Kumsari.draftFromRoom(req.user, pu, room.id)); } catch (e) { kErr(res, e); }
+});
+app.post('/api/kumsari/improve', auth, async (req, res) => {
+  try { res.json(await Kumsari.improveDraft(req.user, pu, req.body || {})); } catch (e) { kErr(res, e); }
+});
+
+// ---------- الإشعارات ----------
+app.get('/api/push/key', (req, res) => res.json({ key: Push.publicKey }));
+app.post('/api/push/subscribe', auth, (req, res) => res.json({ ok: Push.subscribe(req.user.id, req.body?.subscription) }));
+app.post('/api/push/unsubscribe', auth, (req, res) => { Push.unsubscribe(req.body?.endpoint || ''); res.json({ ok: true }); });
+
+// ---------- الإبلاغ والحظر ----------
+app.post('/api/report', auth, (req, res) => {
+  const { kind, target_id, reason } = req.body || {};
+  if (limited('report:' + req.user.id, 20, DAY)) return fail(res, 'بلاغات كثيرة اليوم', 429);
+  let targetUser = null;
+  if (kind === 'message') { const m = q(`SELECT user_id FROM messages WHERE id=?`).get(target_id); if (!m) return fail(res, 'الرسالة غير موجودة'); targetUser = m.user_id; }
+  else if (kind === 'user') { if (!userById.get(target_id)) return fail(res, 'العضو غير موجود'); targetUser = Number(target_id); }
+  else if (kind === 'result') { const r = q(`SELECT author_id FROM results WHERE id=?`).get(target_id); if (!r) return fail(res, 'النتيجة غير موجودة'); targetUser = r.author_id; }
+  else return fail(res, 'نوع البلاغ غير معروف');
+  q(`INSERT INTO reports (reporter_id, kind, target_id, target_user, reason, created_at) VALUES (?,?,?,?,?,?)`)
+    .run(req.user.id, kind, String(target_id), targetUser, String(reason || '').slice(0, 500), now());
+  q(`SELECT id FROM users WHERE is_admin=1`).all().forEach(a => notify(a.id, { kind: 'report', text: 'بلاغ جديد ينتظر المراجعة' }));
+  res.json({ ok: true });
+});
+app.get('/api/blocks', auth, (req, res) => res.json(q(`SELECT blocked_id FROM blocks WHERE user_id=?`).all(req.user.id).map(r => r.blocked_id)));
+app.post('/api/block', auth, (req, res) => {
+  const id = Number(req.body?.user_id);
+  if (!userById.get(id) || id === req.user.id) return fail(res, 'اختر عضواً آخر');
+  if (req.body.block === false) q(`DELETE FROM blocks WHERE user_id=? AND blocked_id=?`).run(req.user.id, id);
+  else q(`INSERT OR IGNORE INTO blocks VALUES (?,?,?)`).run(req.user.id, id, now());
+  res.json(q(`SELECT blocked_id FROM blocks WHERE user_id=?`).all(req.user.id).map(r => r.blocked_id));
+});
+app.get('/api/admin/reports', auth, adminOnly, (req, res) => {
+  const rows = q(`SELECT * FROM reports WHERE status='open' ORDER BY id DESC LIMIT 100`).all();
+  res.json(rows.map(r => {
+    const msg = r.kind === 'message' ? q(`SELECT * FROM messages WHERE id=?`).get(r.target_id) : null;
+    const result = r.kind === 'result' ? q(`SELECT id, title FROM results WHERE id=?`).get(r.target_id) : null;
+    return { id: r.id, kind: r.kind, reason: r.reason, at: r.created_at, reporter: pu(r.reporter_id), target: r.target_user ? pu(r.target_user) : null,
+      message: msg ? msgView(msg) : null, result, reportsAgainst: q(`SELECT COUNT(*) n FROM reports WHERE target_user=?`).get(r.target_user).n };
+  }));
+});
+app.post('/api/admin/reports/:id', auth, adminOnly, (req, res) => {
+  const r = q(`SELECT * FROM reports WHERE id=?`).get(req.params.id); if (!r) return fail(res, 'البلاغ غير موجود');
+  const { action } = req.body || {};
+  if (action === 'delete_message' && r.kind === 'message') {
+    const m = q(`SELECT * FROM messages WHERE id=?`).get(r.target_id);
+    if (m) { q(`UPDATE messages SET deleted=1 WHERE id=?`).run(m.id); io.to(`room:${m.room_id}`).emit('msg:deleted', { id: m.id, room: m.room_id }); }
+  } else if (action === 'ban' && r.target_user) {
+    banUser(r.target_user, true);
+  } else if (action !== 'dismiss') return fail(res, 'إجراء غير معروف');
+  q(`UPDATE reports SET status='resolved', resolved_by=?, resolution=? WHERE id=?`).run(req.user.id, action, r.id);
+  if (action === 'ban') q(`UPDATE reports SET status='resolved', resolved_by=?, resolution='ban' WHERE target_user=? AND status='open'`).run(req.user.id, r.target_user);
+  res.json({ ok: true });
+});
+app.post('/api/admin/ban', auth, adminOnly, (req, res) => {
+  const u = q(`SELECT id, is_admin FROM users WHERE username=?`).get(String(req.body?.username || '').trim());
+  if (!u) return fail(res, 'لا يوجد عضو بهذا الاسم');
+  if (u.is_admin) return fail(res, 'لا يمكن إيقاف مشرف');
+  banUser(u.id, req.body.ban !== false);
+  res.json({ ok: true });
+});
+function banUser(uid, ban) {
+  q(`UPDATE users SET banned=? WHERE id=?`).run(ban ? 1 : 0, uid);
+  if (!ban) return;
+  q(`DELETE FROM sessions WHERE user_id=?`).run(uid);
+  const off = userOffice(uid);
+  if (off) { q(`DELETE FROM office_holders WHERE user_id=?`).run(uid); postMessage(scopeRoom(off), null, 'system', `أُوقف حساب ${off.title} لمخالفة شروط الاستخدام. المنصب شاغر`); }
+  q(`DELETE FROM candidates WHERE user_id=? AND election_id IN (SELECT id FROM elections WHERE status='open')`).run(uid);
+  for (const sid of socketsOf(uid)) io.sockets.sockets.get(sid)?.disconnect(true);
+}
+
+// ---------- حذف الحساب (تشترطه المتاجر) ----------
+app.post('/api/me/delete', auth, (req, res) => {
+  const u = q(`SELECT * FROM users WHERE id=?`).get(req.user.id);
+  if (hash(req.body?.password || '', u.salt) !== u.pass_hash) return fail(res, 'كلمة المرور غير صحيحة');
+  const uid = u.id;
+  const off = userOffice(uid);
+  if (off) { q(`DELETE FROM office_holders WHERE user_id=?`).run(uid); postMessage(scopeRoom(off), null, 'system', `أصبح منصب ${off.title} شاغراً. باب الترشح مفتوح`); }
+  for (const m of q(`SELECT audio FROM messages WHERE user_id=? AND audio IS NOT NULL`).all(uid)) { try { fs.unlinkSync(path.join(DATA_DIR, 'voice', path.basename(m.audio))); } catch {} }
+  q(`UPDATE messages SET deleted=1, body=NULL, audio=NULL WHERE user_id=?`).run(uid);
+  q(`DELETE FROM result_comments WHERE user_id=?`).run(uid);
+  q(`DELETE FROM result_support WHERE user_id=?`).run(uid);
+  q(`DELETE FROM results WHERE author_id=? AND status='open'`).run(uid);
+  q(`DELETE FROM candidates WHERE user_id=? AND election_id IN (SELECT id FROM elections WHERE status='open')`).run(uid);
+  q(`DELETE FROM room_members WHERE user_id=?`).run(uid);
+  q(`DELETE FROM sessions WHERE user_id=?`).run(uid);
+  q(`DELETE FROM push_subs WHERE user_id=?`).run(uid);
+  q(`DELETE FROM blocks WHERE user_id=? OR blocked_id=?`).run(uid, uid);
+  q(`UPDATE users SET deleted=1, display_name='حساب محذوف', username=?, pass_hash='-', salt='-' WHERE id=?`).run(`deleted_${uid}_${crypto.randomBytes(3).toString('hex')}`, uid);
+  for (const sid of socketsOf(uid)) io.sockets.sockets.get(sid)?.disconnect(true);
+  res.json({ ok: true });
+});
+
+// ---------- صفحات عامة وربط متجر Google Play ----------
+function legal(file) {
+  return (req, res) => {
+    const email = process.env.CONTACT_EMAIL;
+    const contact = 'من داخل التطبيق: استخدم زر «إبلاغ» أو راسل مشرف التطبيق' + (email ? `، أو عبر البريد <a href="mailto:${email}">${email}</a>` : '') + '.';
+    res.type('html').send(fs.readFileSync(path.join(__dirname, 'src', 'legal', file), 'utf8').replace(/\{\{CONTACT\}\}/g, contact));
+  };
+}
+app.get(['/privacy', '/privacy.html'], legal('privacy.html'));
+app.get(['/terms', '/terms.html'], legal('terms.html'));
+app.get('/.well-known/assetlinks.json', (req, res) => {
+  const pkg = process.env.ANDROID_PACKAGE, sha = process.env.ANDROID_CERT_SHA256;
+  res.json(pkg && sha ? [{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: pkg, sha256_cert_fingerprints: sha.split(',').map(s => s.trim()) } }] : []);
+});
+
+// ---------- نسخة احتياطية يومية لقاعدة البيانات ----------
+function backup() {
+  try {
+    const dir = path.join(DATA_DIR, 'backups'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `shamarat-${new Date().toISOString().slice(0, 10)}.db`);
+    if (fs.existsSync(file)) return;
+    db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+    fs.readdirSync(dir).filter(f => f.endsWith('.db')).sort().slice(0, -7).forEach(f => fs.unlinkSync(path.join(dir, f)));
+  } catch (e) { console.error('backup', e.message); }
+}
+setTimeout(backup, 30e3); setInterval(backup, 6 * HOUR);
 
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));

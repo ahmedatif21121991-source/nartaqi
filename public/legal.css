@@ -1,0 +1,9 @@
+:root { --night: #13212B; --paper: #F2F4EF; --nile: #0E6E6A; --ink: #1B262C; --muted: #5E6B70; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: 'Readex Pro', system-ui, sans-serif; line-height: 1.85; font-size: 16px; }
+main { max-width: 680px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 28px; margin: 12px 0 0; color: var(--night); }
+h2 { font-size: 19px; margin: 28px 0 6px; color: var(--nile); }
+ul { padding-inline-start: 22px; } li { margin-bottom: 6px; }
+.muted { color: var(--muted); font-size: 14px; }
+a { color: var(--nile); } .back { font-size: 14px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --paper: #13212B; --ink: #E8EEF0; --night: #fff; --nile: #7FD3CB; --muted: #9FB3BE; } }

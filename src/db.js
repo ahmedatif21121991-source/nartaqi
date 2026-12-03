@@ -67,7 +67,18 @@ CREATE TABLE IF NOT EXISTS result_support (result_id INTEGER NOT NULL, user_id I
 // ترقيات الجداول للإصدارات الأحدث
 for (const sql of [
   `ALTER TABLE results ADD COLUMN impl_level TEXT`,
+  `ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0`,
+  `ALTER TABLE users ADD COLUMN deleted INTEGER DEFAULT 0`,
 ]) { try { db.exec(sql); } catch (e) { /* العمود موجود */ } }
+db.exec(`
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER NOT NULL, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+  target_user INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'open', resolved_by INTEGER, resolution TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS blocks (user_id INTEGER NOT NULL, blocked_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, blocked_id));
+CREATE TABLE IF NOT EXISTS kumsari_usage (user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
+CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+`);
 db.exec(`CREATE TABLE IF NOT EXISTS room_reads (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room_id, user_id));`);
 
 const q = (sql) => db.prepare(sql);

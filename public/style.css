@@ -262,3 +262,30 @@ nav.tabs .tab-count { position: absolute; top: 6px; inset-inline-start: calc(50%
 .stats div { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px; text-align: center; }
 .stats b { display: block; font-family: var(--kufi); font-size: 22px; color: var(--nile); }
 .stats span { font-size: 12px; color: var(--muted); }
+
+/* الكمساري */
+.top .kbtn { background: var(--gum); color: var(--night); }
+.kintro { text-align: center; padding: 18px 8px; max-width: 460px; margin: 0 auto; }
+.kintro h2 { margin-bottom: 6px; }
+.ksug { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.ksug .chip { white-space: normal; text-align: start; border-radius: var(--r-md); padding: 10px 14px; }
+.kchat .msg { max-width: 90%; }
+.kchat .msg:not(.me) .bubble { background: #fff; line-height: 1.85; }
+.kthinking { display: flex; gap: 5px; padding: 14px 16px; }
+.kthinking span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: kdot 1.2s infinite; }
+.kthinking span:nth-child(2) { animation-delay: .2s; } .kthinking span:nth-child(3) { animation-delay: .4s; }
+@keyframes kdot { 30% { opacity: .2; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .kthinking span { animation: none; } }
+.ktips { background: var(--gum-soft); border: 1px solid #EBD6A8; border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 12px; font-size: 14px; text-align: start; }
+.ktips b { display: flex; align-items: center; gap: 6px; }
+.ktips ul { margin: 6px 0 0; padding-inline-start: 20px; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; margin-bottom: 8px; }
+.check input { width: 20px; height: 20px; margin-top: 3px; flex: none; accent-color: var(--nile); }
+.install.push { background: var(--nile); }
+.install.push .small { color: #D5EEEB; }
+.list label.row { cursor: pointer; }
+.list label.row input { accent-color: var(--karkade); width: 18px; height: 18px; }
+.top .brand span { white-space: nowrap; font-size: clamp(15px, 4.4vw, 19px); }
+.top .who { min-width: 0; max-width: 34vw; }
+.top .who b, .top .who > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 370px) { .top { gap: 6px; padding-inline: 10px; } .top .brand svg { display: none; } }
