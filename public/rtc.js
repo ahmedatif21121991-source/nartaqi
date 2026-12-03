@@ -18,7 +18,7 @@ window.RTC = (function () {
     if (as === 'speaker' && !st.stream) {
       try {
         st.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      } catch (e) { throw new Error('اسمح للعبة باستخدام الميكروفون من إعدادات المتصفح ثم حاول مرة أخرى'); }
+      } catch (e) { throw new Error('اسمح للتطبيق باستخدام الميكروفون من إعدادات المتصفح ثم حاول مرة أخرى'); }
       st.stream.getAudioTracks().forEach(t => t.enabled = !st.muted);
       watchLevel(window.App?.me?.id, st.stream);
     }

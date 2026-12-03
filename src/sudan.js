@@ -48,7 +48,7 @@ const MINISTRIES = [
 
 function localityId(stateId, idx) { return `${stateId}:${idx}`; }
 
-// قائمة كل المناصب في اللعبة
+// قائمة كل المناصب في التطبيق
 function buildOffices() {
   const offices = [];
   offices.push({ id: 'president', title: 'رئيس الدولة', level: 'nation', scope: 'nation', rank: 1 });

@@ -1,4 +1,4 @@
-// نرتقي باقتصادنا — خادم اللعبة
+// سودانا فوق — خادم التطبيق
 process.removeAllListeners('warning');
 const path = require('path');
 const fs = require('fs');
@@ -131,7 +131,7 @@ app.post('/api/register', (req, res) => {
   if (!/^[\w؀-ۿ.]{3,24}$/.test(username || '')) return fail(res, 'اسم المستخدم من 3 إلى 24 حرفاً، بلا مسافات');
   if (!password || password.length < 6) return fail(res, 'كلمة المرور 6 أحرف على الأقل');
   const dn = String(display_name || '').trim().slice(0, 40);
-  if (dn.length < 2) return fail(res, 'اكتب اسمك الذي يظهر للاعبين');
+  if (dn.length < 2) return fail(res, 'اكتب اسمك الذي يظهر للأعضاء');
   if (!S.STATE_MAP[state] || !S.localityName(locality) || !locality.startsWith(state + ':')) return fail(res, 'اختر ولايتك ومحليتك');
   if (q(`SELECT 1 FROM users WHERE username=?`).get(username)) return fail(res, 'اسم المستخدم مستخدم من قبل، اختر غيره');
   const salt = crypto.randomBytes(16).toString('hex');
@@ -243,7 +243,7 @@ app.post('/api/elections/vote', auth, (req, res) => {
   res.json(electionView(e, req.user));
 });
 app.post('/api/elections/close', auth, (req, res) => {
-  if (!req.user.is_admin) return fail(res, 'لمشرف اللعبة فقط', 403);
+  if (!req.user.is_admin) return fail(res, 'لمشرف التطبيق فقط', 403);
   closeElection(q(`SELECT * FROM elections WHERE id=? AND status='open'`).get(req.body.election_id));
   res.json({ ok: true });
 });
@@ -292,7 +292,7 @@ app.get('/api/rooms', auth, (req, res) => {
   const openGroups = q(`SELECT * FROM rooms WHERE kind='group' AND is_open=1 AND id NOT IN (SELECT room_id FROM room_members WHERE user_id=?) ORDER BY created_at DESC LIMIT 30`).all(u.id).map(r => roomView(r, u));
   res.json({ squares, mine, openGroups });
 });
-app.get('/api/rooms/browse', auth, (req, res) => { // كل الساحات: أي لاعب يدخل أي ولاية أو محلية
+app.get('/api/rooms/browse', auth, (req, res) => { // كل الساحات: أي عضو يدخل أي ولاية أو محلية
   res.json(S.STATES.map(s => ({ id: `state:${s.id}`, name: s.name, localities: s.localities.map((l, i) => ({ id: `loc:${S.localityId(s.id, i)}`, name: l })) })));
 });
 app.get('/api/rooms/:id', auth, (req, res) => {
@@ -338,7 +338,7 @@ app.post('/api/groups/:id/invite', auth, (req, res) => {
   const room = getRoom.get(req.params.id);
   if (!room || room.kind !== 'group' || !isMember.get(room.id, req.user.id)) return fail(res, 'لست عضواً في هذه المجموعة');
   if (!room.is_open && room.owner_id !== req.user.id) return fail(res, 'الدعوة في المجموعة المغلقة لمنشئها فقط');
-  const target = userById.get(req.body.user_id); if (!target) return fail(res, 'اللاعب غير موجود');
+  const target = userById.get(req.body.user_id); if (!target) return fail(res, 'العضو غير موجود');
   const err = addMember(room, target.id); if (err) return fail(res, err);
   notify(target.id, { kind: 'room', room: room.id, text: `${req.user.display_name} أضافك إلى مجموعة «${room.name}»` });
   res.json({ ok: true });
@@ -350,7 +350,7 @@ app.post('/api/groups/:id/leave', auth, (req, res) => {
 });
 app.post('/api/dm', auth, (req, res) => {
   const other = userById.get(req.body.user_id);
-  if (!other || other.id === req.user.id) return fail(res, 'اختر لاعباً آخر');
+  if (!other || other.id === req.user.id) return fail(res, 'اختر عضواً آخر');
   const [a, b] = [req.user.id, other.id].sort((x, y) => x - y);
   const id = `dm:${a}:${b}`;
   if (!getRoom.get(id)) {
@@ -405,7 +405,7 @@ const STATUS = {
   open: 'مطروحة للنقاش', at_mutamad: 'عند المعتمد', at_wali: 'عند الوالي', at_center: 'عند المركز',
   approved_state: 'معتمدة في الولاية', approved_national: 'معتمدة قومياً', rejected: 'مرفوضة',
 };
-// من يملك القرار في كل مرحلة — إن كان المنصب شاغراً ينتقل القرار للمستوى الأعلى، ثم لمشرف اللعبة
+// من يملك القرار في كل مرحلة — إن كان المنصب شاغراً ينتقل القرار للمستوى الأعلى، ثم لمشرف التطبيق
 function deciders(r) {
   const center = [officeHolder(`minister:${r.sector}`), officeHolder('pm'), officeHolder('president')].filter(Boolean);
   const wali = officeHolder(`wali:${r.state}`);
@@ -442,7 +442,7 @@ function inboxFor(user) {
 function logEvent(r, user, action, note) {
   const off = user ? userOffice(user.id) : null;
   q(`INSERT INTO result_events (result_id, user_id, action, office_title, note, created_at) VALUES (?,?,?,?,?,?)`)
-    .run(r.id, user?.id ?? null, action, off?.title || (user?.is_admin && !['created','submitted'].includes(action) ? 'مشرف اللعبة' : null), note || null, now());
+    .run(r.id, user?.id ?? null, action, off?.title || (user?.is_admin && !['created','submitted'].includes(action) ? 'مشرف التطبيق' : null), note || null, now());
 }
 app.get('/api/results', auth, (req, res) => {
   const { status = '', state = '', sector = '', view = '' } = req.query;
@@ -611,20 +611,20 @@ io.on('connection', (socket) => {
   // --- طلب مكالمة ثنائية ---
   socket.on('call:request', ({ to }, cb) => {
     const target = userById.get(to);
-    if (!target || to === uid) return ack(cb, { error: 'اختر لاعباً آخر' });
-    if (!online.has(to)) return ack(cb, { error: 'اللاعب غير متصل الآن. أرسل له رسالة كتابية' });
-    if (userCall(to)) return ack(cb, { error: 'اللاعب في نقاش صوتي آخر الآن' });
+    if (!target || to === uid) return ack(cb, { error: 'اختر عضواً آخر' });
+    if (!online.has(to)) return ack(cb, { error: 'العضو غير متصل الآن. أرسل له رسالة كتابية' });
+    if (userCall(to)) return ack(cb, { error: 'العضو في نقاش صوتي آخر الآن' });
     const reqId = crypto.randomBytes(6).toString('hex');
     requests.set(reqId, { from: uid, to, at: now() });
     io.to(`user:${to}`).emit('call:incoming', { reqId, from: pu(uid) });
-    setTimeout(() => { if (requests.delete(reqId)) { io.to(`user:${uid}`).emit('call:declined', { reqId, reason: 'لم يرد اللاعب' }); io.to(`user:${to}`).emit('call:cancel', { reqId }); } }, 45e3);
+    setTimeout(() => { if (requests.delete(reqId)) { io.to(`user:${uid}`).emit('call:declined', { reqId, reason: 'لم يرد العضو' }); io.to(`user:${to}`).emit('call:cancel', { reqId }); } }, 45e3);
     ack(cb, { reqId });
   });
   socket.on('call:cancel', ({ reqId }) => { const r = requests.get(reqId); if (r && r.from === uid) { requests.delete(reqId); io.to(`user:${r.to}`).emit('call:cancel', { reqId }); } });
   socket.on('call:respond', ({ reqId, accept }, cb) => {
     const r = requests.get(reqId); if (!r || r.to !== uid) return ack(cb, { error: 'انتهى الطلب' });
     requests.delete(reqId);
-    if (!accept) { io.to(`user:${r.from}`).emit('call:declined', { reqId, reason: 'اعتذر اللاعب عن المكالمة' }); return ack(cb, { ok: true }); }
+    if (!accept) { io.to(`user:${r.from}`).emit('call:declined', { reqId, reason: 'اعتذر العضو عن المكالمة' }); return ack(cb, { ok: true }); }
     const a = userById.get(r.from), b = userById.get(r.to);
     const c = { id: crypto.randomBytes(6).toString('hex'), kind: 'direct', title: `${a.display_name} و${b.display_name}`, roomId: null, hostId: r.from,
       speakers: new Set(), listeners: new Set(), consent: new Set(), muted: new Set(), invited: new Set([r.from, r.to]), createdAt: now() };
@@ -653,7 +653,7 @@ io.on('connection', (socket) => {
     if (current && current.id !== callId) leaveCall(socket, uid, current.id);
     const wantSpeak = as === 'speaker';
     if (wantSpeak) {
-      if (c.kind === 'direct' && !c.invited.has(uid)) return ack(cb, { error: 'هذه مكالمة بين لاعبين؛ يمكنك الاستماع فقط إن كانت علنية' });
+      if (c.kind === 'direct' && !c.invited.has(uid)) return ack(cb, { error: 'هذه مكالمة بين عضوين؛ يمكنك الاستماع فقط إن كانت علنية' });
       if (c.roomId && canPost(getRoom.get(c.roomId), u)) return ack(cb, { error: canPost(getRoom.get(c.roomId), u) });
       if (c.speakers.size >= MAX_SPEAKERS && !c.speakers.has(uid)) return ack(cb, { error: `اكتمل عدد المتحدثين (${MAX_SPEAKERS}). يمكنك الاستماع` });
     } else if (!canSeeCall(c, u)) return ack(cb, { error: 'هذا النقاش خاص' });
@@ -700,4 +700,4 @@ io.on('connection', (socket) => {
 
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-server.listen(PORT, () => console.log(`نرتقي باقتصادنا يعمل على المنفذ ${PORT}`));
+server.listen(PORT, () => console.log(`سودانا فوق يعمل على المنفذ ${PORT}`));

@@ -1,7 +1,7 @@
 {
   "name": "nartaqi",
   "version": "1.0.0",
-  "description": "نرتقي باقتصادنا",
+  "description": "سودانا فوق",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

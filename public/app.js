@@ -1,4 +1,4 @@
-// نرتقي باقتصادنا — واجهة اللاعب
+// سودانا فوق — واجهة العضو
 (function () {
   const $ = (s, el = document) => el.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -54,7 +54,7 @@
     $('#app').innerHTML = `
     <div class="auth">
       <div class="auth-hero">
-        <h1>نرتقي<br>باقتصادنا</h1>
+        <h1>سودانا<br>فوق</h1>
         <p>السودان بين يديك: ناقش أمور محليتك صوتاً وكتابة، واكتب النتائج، وارفعها من المعتمد إلى الوالي إلى المركز.</p>
         <div class="ladder"><span>مواطن</span><span>معتمد</span><span>والي</span><span>وزير</span><span class="g">رئيس الدولة</span></div>
         <svg class="river" viewBox="0 0 400 70" preserveAspectRatio="none"><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34 V70 H0Z" fill="#F2F4EF"/><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34" stroke="#C8891E" stroke-width="3" fill="none"/></svg>
@@ -65,14 +65,14 @@
           <button type="button" data-mode="register" aria-pressed="${mode === 'register'}">حساب جديد</button>
         </div>
         ${mode === 'register' ? `
-        <label class="field"><span>اسمك كما يظهر للاعبين</span><input type="text" name="display_name" autocomplete="name" required maxlength="40" placeholder="مثال: أحمد عاطف"></label>` : ''}
+        <label class="field"><span>اسمك كما يظهر للأعضاء</span><input type="text" name="display_name" autocomplete="name" required maxlength="40" placeholder="مثال: أحمد عاطف"></label>` : ''}
         <label class="field"><span>اسم المستخدم</span><input type="text" name="username" autocomplete="username" required dir="ltr" placeholder="ahmed_atif"></label>
         <label class="field"><span>كلمة المرور</span><input type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required dir="ltr"></label>
         ${mode === 'register' ? `
         <label class="field"><span>ولايتك</span><select name="state" required><option value="">اختر الولاية</option>${states.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
         <label class="field"><span>محليتك — تصوّت فيها وتترشح لمنصب معتمدها</span><select name="locality" required disabled><option value="">اختر الولاية أولاً</option></select></label>` : ''}
         <p class="err" id="authErr"></p>
-        <button class="btn block gum" type="submit">${mode === 'login' ? 'ادخل اللعبة' : 'أنشئ حسابي وادخل كمواطن'}</button>
+        <button class="btn block gum" type="submit">${mode === 'login' ? 'ادخل التطبيق' : 'أنشئ حسابي وادخل كمواطن'}</button>
       </form>
     </div>`;
     $('#authForm').querySelectorAll('[data-mode]').forEach(b => b.onclick = () => renderAuth(b.dataset.mode));
@@ -92,12 +92,12 @@
   }
 
   // ======================= الهيكل =======================
-  const TABS = [['rooms', 'الساحات'], ['live', 'مباشر'], ['results', 'النتائج'], ['gov', 'الحكومة'], ['players', 'اللاعبون']];
+  const TABS = [['rooms', 'الساحات'], ['live', 'مباشر'], ['results', 'النتائج'], ['gov', 'الحكومة'], ['players', 'الأعضاء']];
   function shell() {
     $('#app').innerHTML = `
     <div class="shell" id="shell">
       <header class="top">
-        <div class="brand">${ICON.river}<span>نرتقي باقتصادنا</span></div>
+        <div class="brand">${ICON.river}<span>سودانا فوق</span></div>
         <button class="who" id="whoBtn" aria-label="ملفي"></button>
         <button class="bell" id="bellBtn" aria-label="طلبات تنتظر قرارك">${ICON.bell}<span class="dot hidden" id="bellDot"></span></button>
       </header>
@@ -156,7 +156,7 @@
       <div class="section-title"><h2>ساحاتك</h2><button class="btn sm quiet" id="browseBtn">ساحات الولايات الأخرى</button></div>
       ${d.squares.slice().reverse().map(sq).join('')}
       <div class="section-title"><h2>مجموعاتك ومحادثاتك</h2><button class="btn sm" id="newGroup">مجموعة جديدة</button></div>
-      ${d.mine.length ? `<div class="list">${d.mine.map(row).join('')}</div>` : `<div class="list empty">أنشئ مجموعة نقاش لموضوع واحد — مثل «تمويل صغار المزارعين» — وادعُ حتى ${App.meta.maxSpeakers} لاعبين للحديث صوتاً.</div>`}
+      ${d.mine.length ? `<div class="list">${d.mine.map(row).join('')}</div>` : `<div class="list empty">أنشئ مجموعة نقاش لموضوع واحد — مثل «تمويل صغار المزارعين» — وادعُ حتى ${App.meta.maxSpeakers} أعضاء للحديث صوتاً.</div>`}
       ${d.openGroups.length ? `<div class="section-title"><h2>مجموعات مفتوحة</h2></div><div class="list">${d.openGroups.map(row).join('')}</div>` : ''}
     `);
     main().onclick = (e) => { const b = e.target.closest('[data-room]'); if (b) go('room', b.dataset.room); };
@@ -181,7 +181,7 @@
         <label class="field"><span>اسم المجموعة</span><input type="text" name="name" required maxlength="50" placeholder="مثال: لجنة القمح بالشمالية"></label>
         <label class="field"><span>موضوع النقاش</span><input type="text" name="topic" maxlength="200" placeholder="ماذا ستناقشون؟"></label>
         <label class="field"><span>أقصى عدد للأعضاء</span><select name="max_members">${[2, 5, 10, 20, 50].map(n => `<option ${n === 10 ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-        <label class="field"><span>من يستطيع الانضمام</span><select name="is_open"><option value="1">مفتوحة — أي لاعب من أي ولاية</option><option value="0">مغلقة — بدعوتي فقط</option></select></label>
+        <label class="field"><span>من يستطيع الانضمام</span><select name="is_open"><option value="1">مفتوحة — أي عضو من أي ولاية</option><option value="0">مغلقة — بدعوتي فقط</option></select></label>
         <p class="err" id="gErr"></p>
         <button class="btn block">أنشئ المجموعة</button>
       </form>`, (root) => {
@@ -264,7 +264,7 @@
   let rec = null;
   async function startRecording() {
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { App.toast('اسمح للعبة باستخدام الميكروفون لتسجيل رسالة صوتية'); return; }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { App.toast('اسمح للتطبيق باستخدام الميكروفون لتسجيل رسالة صوتية'); return; }
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
     const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const chunks = []; const t0 = Date.now();
@@ -306,7 +306,7 @@
   function roomMenu(room) {
     const items = [];
     if (room.kind !== 'dm') items.push(['result', 'اكتب نتيجة من هذا النقاش']);
-    if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ لاعباً إلى المجموعة']);
+    if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ عضواً إلى المجموعة']);
     if (room.kind === 'group' || room.kind === 'dm') items.push(['members', `الأعضاء (${room.memberCount})`]);
     if (room.canModerate && room.kind !== 'dm') items.push([room.locked ? 'unlock' : 'lock', room.locked ? 'افتح الكتابة في الساحة' : 'أوقف الكتابة مؤقتاً'], ['unpin', 'ألغِ تثبيت الرسالة']);
     if (room.kind === 'group' && room.isMember) items.push(['leave', 'غادر المجموعة']);
@@ -315,7 +315,7 @@
         const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
         try {
           if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
-          else if (a === 'invite') pickPlayer('ادعُ لاعباً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
+          else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
           else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن · ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
           else if (a === 'leave') { await post(`/api/groups/${encodeURIComponent(room.id)}/leave`); closeModal(); go('rooms'); }
           else { await post(`/api/rooms/${encodeURIComponent(room.id)}/moderate`, { action: a }); closeModal(); viewRoom(room.id); }
@@ -328,7 +328,7 @@
   async function startRoomCall(room) {
     if (room.call) return joinCall(room.call.id, 'speaker');
     modal('نقاش صوتي في ' + room.name, `
-      <p class="muted" style="margin-top:0">يبدأ النقاش خاصاً بأعضاء ${room.kind === 'group' ? 'المجموعة' : 'الساحة'}. إذا سمح كل المتحدثين بالبث العلني، يظهر في «مباشر» ويستطيع أي لاعب في السودان الاستماع.</p>
+      <p class="muted" style="margin-top:0">يبدأ النقاش خاصاً بأعضاء ${room.kind === 'group' ? 'المجموعة' : 'الساحة'}. إذا سمح كل المتحدثين بالبث العلني، يظهر في «مباشر» ويستطيع أي عضو في السودان الاستماع.</p>
       <label class="field"><span>عنوان النقاش</span><input type="text" id="callTitle" maxlength="80" value="${esc(room.topic || '')}" placeholder="مثال: أسعار السماد هذا الموسم"></label>
       <button class="btn block gum" id="goCall">${ICON.mic} ابدأ وتحدث</button>`, (root) => {
       $('#goCall', root).onclick = () => {
@@ -362,7 +362,7 @@
       <div class="call-acts">
         ${speaking ? `<button class="cbtn ${RTC.state.muted ? 'on' : ''}" id="csMute"><span class="c">${RTC.state.muted ? ICON.micOff : ICON.mic}</span>${RTC.state.muted ? 'الصوت مكتوم' : 'اكتم صوتي'}</button>
         <button class="cbtn pubbtn ${myConsent ? 'on' : ''}" id="csPub"><span class="c">${myConsent ? ICON.globe : ICON.lock}</span>${myConsent ? 'أسمح بالعلني' : 'اجعله علنياً'}</button>
-        <button class="cbtn" id="csInvite"><span class="c">${ICON.add}</span>ادعُ لاعباً</button>`
+        <button class="cbtn" id="csInvite"><span class="c">${ICON.add}</span>ادعُ عضواً</button>`
         : c.kind === 'room' ? `<button class="cbtn" id="csSpeak"><span class="c">${ICON.mic}</span>تحدث</button>` : ''}
         <button class="cbtn leave" id="csLeave"><span class="c">${ICON.leave}</span>${speaking ? 'غادر' : 'توقف عن الاستماع'}</button>
       </div></div>`;
@@ -372,7 +372,7 @@
     $('#csPub') && ($('#csPub').onclick = () => RTC.setConsent(!myConsent));
     $('#csSpeak') && ($('#csSpeak').onclick = () => joinCall(c.id, 'speaker'));
     $('#csLeave') && ($('#csLeave').onclick = () => { RTC.leave(); renderCallSheet(); });
-    $('#csInvite') && ($('#csInvite').onclick = () => pickPlayer('ادعُ لاعباً للنقاش', (u) => { App.socket.emit('call:invite', { callId: c.id, to: u.id }); App.toast(`أُرسلت الدعوة إلى ${u.name}`); }));
+    $('#csInvite') && ($('#csInvite').onclick = () => pickPlayer('ادعُ عضواً للنقاش', (u) => { App.socket.emit('call:invite', { callId: c.id, to: u.id }); App.toast(`أُرسلت الدعوة إلى ${u.name}`); }));
     renderCallBar();
   }
   function requestCall(u) {
@@ -396,7 +396,7 @@
         <div class="meta-row"><span>${c.speakers.length} يتحدث</span><span>${c.listeners} يستمع</span></div>
         <div style="display:flex;gap:8px;margin-top:12px">
           ${RTC.state.callId === c.id ? '<span class="status">أنت في هذا النقاش</span>' : `<button class="btn sm" data-listen="${c.id}">استمع</button>${c.roomId ? `<button class="btn sm ghost" data-goroom="${esc(c.roomId)}">افتح الساحة</button>` : ''}`}
-        </div></div>`).join('') : `<div class="empty">لا يوجد نقاش علني الآن.<br>ابدأ نقاشاً صوتياً في ساحة محليتك، أو اتصل بلاعب من صفحة «اللاعبون».<br><button class="btn" onclick="location.hash='#/players'">ابحث عن لاعب</button></div>`}`);
+        </div></div>`).join('') : `<div class="empty">لا يوجد نقاش علني الآن.<br>ابدأ نقاشاً صوتياً في ساحة محليتك، أو اتصل بعضو من صفحة «الأعضاء».<br><button class="btn" onclick="location.hash='#/players'">ابحث عن عضو</button></div>`}`);
     main().onclick = (e) => {
       const l = e.target.closest('[data-listen]'); if (l) joinCall(l.dataset.listen, 'listener');
       const g = e.target.closest('[data-goroom]'); if (g) go('room', g.dataset.goroom);
@@ -458,7 +458,7 @@
     const me = App.me;
     const myState = App.meta.states.find(s => s.id === me.state);
     modal('نتيجة جديدة', `
-      <p class="muted small" style="margin-top:0">النتيجة خلاصة نقاشكم مكتوبة نصاً. تُطرح أولاً لكل اللاعبين للتأييد والتعليق، ثم تقدّمها لمعتمد المحلية.</p>
+      <p class="muted small" style="margin-top:0">النتيجة خلاصة نقاشكم مكتوبة نصاً. تُطرح أولاً لكل الأعضاء للتأييد والتعليق، ثم تقدّمها لمعتمد المحلية.</p>
       <form id="rForm">
         <label class="field"><span>العنوان</span><input type="text" name="title" required maxlength="120" placeholder="مثال: دراسة زراعة القمح الشتوي في محلية مروي"></label>
         <label class="field"><span>القطاع — يحدد الوزارة المختصة إن رُفعت للمركز</span><select name="sector" required>${App.meta.ministries.map(m => `<option value="${m.id}" ${m.id === 'agriculture' ? 'selected' : ''}>${esc(m.sector)} — وزارة ${esc(m.name)}</option>`).join('')}</select></label>
@@ -505,7 +505,7 @@
         <div class="acts">${acts.map(([a, t, c]) => `<button class="${c} sm" data-dec="${a}">${t}</button>`).join('')}</div></div>` : ''}
       <div class="section-title"><h3>مسار القرار</h3></div>
       <ul class="timeline">${r.events.map(e => `<li class="${e.action === 'reject' ? 'reject' : ''}"><b>${esc(e.user?.name || '')}</b>${e.office_title ? ` <span class="small muted">(${esc(e.office_title)})</span>` : ''} ${ACTION_NAME[e.action] || e.action}<div class="small muted">${fmtDate(e.created_at)} ${fmtTime(e.created_at)}</div>${e.note ? `<div style="margin-top:4px">«${esc(e.note)}»</div>` : ''}</li>`).join('')}</ul>
-      <div class="section-title"><h3>آراء اللاعبين (${r.commentList.length})</h3></div>
+      <div class="section-title"><h3>آراء الأعضاء (${r.commentList.length})</h3></div>
       <div class="list" style="padding:0 14px">${r.commentList.map(c => `<div class="comment"><div class="small"><b>${esc(c.user.name)}</b> ${stamp(c.user.office)} <span class="muted">${c.user.office ? '' : esc(c.user.localityName) + '،'} ${esc(c.user.stateName)}</span></div><div style="white-space:pre-wrap">${esc(c.body)}</div></div>`).join('') || '<p class="muted">لا آراء بعد — كن أول من يعلّق.</p>'}</div>
       <form id="cForm" style="margin-top:10px;display:flex;gap:8px"><input type="text" name="body" placeholder="رأيك في هذه النتيجة" required><button class="btn">أرسل</button></form>
     `);
@@ -549,7 +549,7 @@
       <span style="display:flex;gap:6px;margin-top:4px">${h.holder && h.holder.id !== App.me.id ? `<button class="btn sm gum" data-call="${h.holder.id}">اتصل</button>` : ''}${!h.holder || h.openElection ? `<button class="btn sm ${h.holder ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب · ' + left(h.openElection.closesAt) : 'ترشح'}</button>` : ''}</span></div>`;
     page(`
       <div class="section-title"><h2>الحكومة الاتحادية — الخرطوم</h2><button class="btn sm gum" id="elBtn">الانتخابات</button></div>
-      <p class="muted small" style="margin-top:-4px">كل المناصب بالانتخاب. الوالي ينتخبه مواطنو ولايته، والمعتمد ينتخبه مواطنو محليته، والحكومة الاتحادية ينتخبها كل اللاعبين. مدة المنصب ${App.meta.termDays} يوماً.</p>
+      <p class="muted small" style="margin-top:-4px">كل المناصب بالانتخاب. الوالي ينتخبه مواطنو ولايته، والمعتمد ينتخبه مواطنو محليته، والحكومة الاتحادية ينتخبها كل الأعضاء. مدة المنصب ${App.meta.termDays} يوماً.</p>
       <div class="grid2">${head(pres)}${head(pm)}</div>
       <div class="section-title"><h3>مجلس الوزراء</h3></div>
       <div class="list">${ministers.map(h => seat(h)).join('')}</div>
@@ -627,10 +627,10 @@
     if (focus) document.getElementById('el-' + focus)?.scrollIntoView({ block: 'start' });
   }
 
-  // ======================= اللاعبون =======================
+  // ======================= الأعضاء =======================
   async function viewPlayers() {
     const f = App.plFilter || (App.plFilter = { q: '', state: '', onlineOnly: '' });
-    page(`<div class="section-title"><h2>اللاعبون</h2></div>
+    page(`<div class="section-title"><h2>الأعضاء</h2></div>
       <input type="search" id="pq" placeholder="ابحث بالاسم" value="${esc(f.q)}" style="margin-bottom:8px">
       <div class="grid2" style="margin-bottom:12px">
         <select id="pst"><option value="">كل الولايات</option>${App.meta.states.map(s => `<option value="${s.id}" ${f.state === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
@@ -640,7 +640,7 @@
       const list = await api('/api/players?' + new URLSearchParams(f));
       const users = Object.fromEntries(list.map(u => [u.id, u]));
       $('#plist').innerHTML = list.length ? `<div class="list">${list.map(u => `<div class="row">${av(u)}<span class="grow"><span class="title">${esc(u.name)} ${u.id === App.me.id ? '<span class="small muted">(أنت)</span>' : ''}</span><span class="sub">${u.office ? esc(u.office.title) : `مواطن · ${esc(u.localityName)}، ${esc(u.stateName)}`}</span></span>
-        ${u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="مكالمة صوتية" ${u.online ? '' : 'style="opacity:.4"'}>${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="رسالة">${ICON.msg}</button>` : ''}</div>`).join('')}</div>` : '<div class="empty">لا يوجد لاعبون بهذه التصفية</div>';
+        ${u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="مكالمة صوتية" ${u.online ? '' : 'style="opacity:.4"'}>${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="رسالة">${ICON.msg}</button>` : ''}</div>`).join('')}</div>` : '<div class="empty">لا يوجد أعضاء بهذه التصفية</div>';
       App.plUsers = users;
     };
     let t; $('#pq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { f.q = e.target.value; load(); }, 300); };
@@ -674,7 +674,7 @@
         <div class="row"><span class="grow"><span class="sub">المنصب</span><span class="title">${m.office ? esc(m.office.title) : 'مواطن'}</span></span>${m.office ? '<button class="btn sm red" id="resign">استقل</button>' : '<button class="btn sm gum" id="toGov">ترشح لمنصب</button>'}</div>
         <div class="row"><span class="grow"><span class="sub">الولاية</span><span class="title">${esc(m.stateName)}</span></span></div>
         <div class="row"><span class="grow"><span class="sub">المحلية</span><span class="title">${esc(m.localityName)}</span></span></div>
-        ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مشرف اللعبة — يحسم القرارات حين تكون كل المناصب شاغرة، ويستطيع إنهاء الاقتراع</span></span></div>' : ''}
+        ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مشرف التطبيق — يحسم القرارات حين تكون كل المناصب شاغرة، ويستطيع إنهاء الاقتراع</span></span></div>' : ''}
       </div>
       <div style="display:flex;gap:8px;margin-top:16px"><button class="btn quiet" onclick="location.hash='#/results/mine'">نتائجي</button><button class="btn ghost" id="logout">تسجيل الخروج</button></div>`);
     $('#logout').onclick = async () => { await post('/api/logout').catch(() => {}); store.set('token', null); location.hash = ''; location.reload(); };
