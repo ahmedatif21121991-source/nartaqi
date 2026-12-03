@@ -1,0 +1,68 @@
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+fs.mkdirSync(path.join(DATA_DIR, 'voice'), { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'nartaqi.db'));
+db.exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  pass_hash TEXT NOT NULL, salt TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  state TEXT NOT NULL, locality TEXT NOT NULL,
+  is_admin INTEGER DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS office_holders (
+  office_id TEXT PRIMARY KEY, user_id INTEGER UNIQUE NOT NULL, since INTEGER NOT NULL, term_end INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS elections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, office_id TEXT NOT NULL,
+  opens_at INTEGER NOT NULL, closes_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', winner_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS candidates (
+  election_id INTEGER NOT NULL, user_id INTEGER NOT NULL, platform TEXT, created_at INTEGER NOT NULL,
+  PRIMARY KEY (election_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS votes (
+  election_id INTEGER NOT NULL, voter_id INTEGER NOT NULL, candidate_id INTEGER NOT NULL,
+  PRIMARY KEY (election_id, voter_id)
+);
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT, name TEXT NOT NULL, topic TEXT,
+  owner_id INTEGER, is_open INTEGER DEFAULT 1, max_members INTEGER DEFAULT 10,
+  locked INTEGER DEFAULT 0, pinned_msg_id INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_members (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (room_id, user_id));
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, user_id INTEGER,
+  kind TEXT NOT NULL, body TEXT, audio TEXT, duration REAL, ref_id INTEGER,
+  deleted INTEGER DEFAULT 0, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_msg_room ON messages(room_id, id);
+CREATE TABLE IF NOT EXISTS results (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, sector TEXT NOT NULL,
+  summary TEXT, body TEXT NOT NULL, author_id INTEGER NOT NULL,
+  state TEXT NOT NULL, locality TEXT NOT NULL, source_room TEXT,
+  status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS result_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, result_id INTEGER NOT NULL, user_id INTEGER,
+  action TEXT NOT NULL, office_title TEXT, note TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS result_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, result_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  body TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS result_support (result_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (result_id, user_id));
+`);
+
+const q = (sql) => db.prepare(sql);
+module.exports = { db, q, DATA_DIR };
