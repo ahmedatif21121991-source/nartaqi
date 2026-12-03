@@ -72,8 +72,8 @@ textarea { resize: vertical; min-height: 110px; line-height: 1.7; }
 .row:last-child { border-bottom: 0; }
 button.row:hover { background: #FAFBF8; }
 .row .grow { flex: 1; min-width: 0; }
-.row .title { font-weight: 500; }
-.row .sub { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .title { font-weight: 500; display: block; }
+.row .sub { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty { text-align: center; padding: 28px 16px; color: var(--muted); }
 .empty .btn { margin-top: 12px; }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
@@ -139,12 +139,14 @@ audio { width: 220px; max-width: 100%; height: 38px; display: block; }
 .result-card h3 { margin-bottom: 4px; }
 .origin { font-size: 13px; color: var(--muted); }
 .track { display: flex; align-items: center; margin: 14px 0 6px; }
-.track .node { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; width: 64px; font-size: 12px; color: var(--muted); text-align: center; }
+.track .node { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; width: 52px; font-size: 12px; color: var(--muted); text-align: center; }
 .track .node i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); background: #fff; display: block; }
 .track .seg { flex: 1; height: 4px; background: var(--line); border-radius: 2px; margin-bottom: 20px; position: relative; overflow: hidden; }
 .track .node.done i { background: var(--nile); border-color: var(--nile); }
 .track .node.here i { background: var(--gum); border-color: var(--gum); box-shadow: 0 0 0 5px var(--gum-soft); }
 .track .node.here, .track .node.done { color: var(--ink); }
+.track .node.skip { opacity: .45; }
+.track .node.skip i { border-style: dashed; }
 .track .node.no i { background: var(--karkade); border-color: var(--karkade); }
 .track .seg.done { background: var(--nile); }
 .track .seg.flow::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, var(--nile) 0 8px, transparent 8px 14px); animation: flow 1.2s linear infinite; }
@@ -152,6 +154,8 @@ audio { width: 220px; max-width: 100%; height: 38px; display: block; }
 @media (prefers-reduced-motion: reduce) { .track .seg.flow::after { animation: none; } }
 .status { display: inline-block; font-size: 12px; font-weight: 500; padding: 2px 10px; border-radius: 999px; background: var(--nile-soft); color: var(--nile); }
 .status.rejected { background: var(--karkade-soft); color: var(--karkade); }
+.status.implemented { background: #1D6B36; color: #fff; }
+.status.in_progress { background: var(--nile); color: #fff; }
 .status.approved_state, .status.approved_national { background: #DFF1E4; color: #1D6B36; }
 .status.at_mutamad, .status.at_wali, .status.at_center { background: var(--gum-soft); color: #8A5B0D; }
 .meta-row { display: flex; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 8px; align-items: center; flex-wrap: wrap; }
@@ -246,3 +250,15 @@ audio { width: 220px; max-width: 100%; height: 38px; display: block; }
 .fab { position: sticky; bottom: 12px; float: left; }
 .with-sheet main { padding-bottom: 70px; }
 .voice-dur { font-size: 12px; opacity: .7; margin-inline-end: 8px; }
+
+/* عدادات غير المقروء */
+.ub { flex: none; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--gum); color: var(--night); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
+nav.tabs .tab-count { position: absolute; top: 6px; inset-inline-start: calc(50% + 4px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--gum); color: var(--night); font-size: 11px; font-style: normal; font-weight: 600; display: grid; place-items: center; }
+/* التثبيت */
+.install { display: flex; align-items: center; gap: 10px; background: var(--night); color: #fff; border-radius: var(--r-lg); padding: 12px 12px 12px 6px; margin-bottom: 16px; }
+.install .small { color: #B9C7CE; }
+/* لوحة المشرف */
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stats div { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px; text-align: center; }
+.stats b { display: block; font-family: var(--kufi); font-size: 22px; color: var(--nile); }
+.stats span { font-size: 12px; color: var(--muted); }

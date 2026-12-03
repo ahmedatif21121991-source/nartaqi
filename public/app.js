@@ -102,7 +102,7 @@
         <button class="bell" id="bellBtn" aria-label="طلبات تنتظر قرارك">${ICON.bell}<span class="dot hidden" id="bellDot"></span></button>
       </header>
       <main id="main"></main>
-      <nav class="tabs" id="tabs">${TABS.map(([id, t]) => `<button data-tab="${id}">${ICON[id]}<span>${t}</span>${id === 'live' ? '<i class="live-dot hidden" id="liveDot"></i>' : ''}</button>`).join('')}</nav>
+      <nav class="tabs" id="tabs">${TABS.map(([id, t]) => `<button data-tab="${id}">${ICON[id]}<span>${t}</span>${id === 'live' ? '<i class="live-dot hidden" id="liveDot"></i>' : ''}${id === 'rooms' ? '<i class="tab-count hidden" id="roomsCount"></i>' : ''}</button>`).join('')}</nav>
     </div>
     <div id="callSheet"></div>
     <div id="modalRoot"></div>`;
@@ -113,9 +113,22 @@
   }
   function renderWho() {
     const m = App.me;
-    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.office ? stamp(m.office) : `<span>مواطن · ${esc(m.localityName)}</span>`}`;
+    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.office ? stamp(m.office) : `<span>مواطن، ${esc(m.localityName)}</span>`}`;
     const d = $('#bellDot'); d.textContent = App.inbox; d.classList.toggle('hidden', !App.inbox);
   }
+  App.unread = { total: 0, rooms: {} };
+  async function loadUnread() {
+    try { App.unread = await api('/api/unread'); } catch { return; }
+    if (App.room) { App.unread.total -= App.unread.rooms[App.room.id] || 0; delete App.unread.rooms[App.room.id]; }
+    const c = $('#roomsCount'); if (c) { c.textContent = App.unread.total > 99 ? '99+' : App.unread.total; c.classList.toggle('hidden', !App.unread.total); }
+    document.querySelectorAll('#main [data-room]').forEach(el => {
+      const n = App.unread.rooms[el.dataset.room] || 0; let b = el.querySelector('.ub');
+      if (!n) { b?.remove(); return; }
+      if (!b) { b = document.createElement('span'); b.className = 'ub'; el.appendChild(b); }
+      b.textContent = n > 99 ? '99+' : n;
+    });
+  }
+  App.loadUnread = loadUnread;
   function setLiveDot() { $('#liveDot')?.classList.toggle('hidden', !App.live.some(c => c.public)); }
 
   // توجيه بسيط بالرابط
@@ -149,10 +162,11 @@
     const row = (r) => `<button class="row" data-room="${esc(r.id)}">
         ${r.kind === 'dm' ? av({ id: r.id.length, name: r.name }) : `<span class="av" style="background:var(--night-2)">${esc(initials(r.name))}</span>`}
         <span class="grow"><span class="title">${esc(r.name)}</span>
-        <span class="sub">${r.kind === 'group' ? `${r.memberCount}/${r.maxMembers} عضو · ${r.isOpen ? 'مفتوحة' : 'مغلقة'}${r.topic ? ' · ' + esc(r.topic) : ''}` : esc(r.last?.text || 'لا رسائل بعد')}</span></span>
+        <span class="sub">${r.kind === 'group' ? `${r.memberCount}/${r.maxMembers} عضو، ${r.isOpen ? 'مفتوحة' : 'مغلقة'}${r.topic ? '، ' + esc(r.topic) : ''}` : esc(r.last?.text || 'لا رسائل بعد')}</span></span>
         ${r.liveCall ? '<span class="live-pill">مباشر</span>' : ''}
       </button>`;
     page(`
+      ${installBannerHtml()}
       <div class="section-title"><h2>ساحاتك</h2><button class="btn sm quiet" id="browseBtn">ساحات الولايات الأخرى</button></div>
       ${d.squares.slice().reverse().map(sq).join('')}
       <div class="section-title"><h2>مجموعاتك ومحادثاتك</h2><button class="btn sm" id="newGroup">مجموعة جديدة</button></div>
@@ -162,6 +176,8 @@
     main().onclick = (e) => { const b = e.target.closest('[data-room]'); if (b) go('room', b.dataset.room); };
     $('#newGroup').onclick = newGroupModal;
     $('#browseBtn').onclick = browseModal;
+    $('#installBanner') && bindInstall($('#installBanner'));
+    loadUnread();
   }
   async function browseModal() {
     const list = await api('/api/rooms/browse');
@@ -200,13 +216,14 @@
     App.room = room;
     main().onclick = null;
     const joinRes = await new Promise(r => App.socket.emit('room:join', id, r));
+    loadUnread();
     room.call = joinRes.call;
     main().innerHTML = `
     <div class="chat">
       <div class="chat-head">
         <button class="icon-btn" id="backBtn" aria-label="رجوع">${ICON.back}</button>
         <div class="grow"><div class="name">${esc(room.name)}</div>
-          <div class="mods">${room.kind === 'dm' ? 'محادثة بينكما' : room.moderators.length ? 'يديرها ' + room.moderators.map(m => esc(m.name)).join('، ') : room.kind === 'group' ? '' : 'المنصب شاغر'}${room.topic ? ' · ' + esc(room.topic) : ''}</div></div>
+          <div class="mods">${room.kind === 'dm' ? 'محادثة بينكما' : room.moderators.length ? 'يديرها ' + room.moderators.map(m => esc(m.name)).join('، ') : room.kind === 'group' ? '' : 'المنصب شاغر'}${room.topic ? '، ' + esc(room.topic) : ''}</div></div>
         ${room.kind === 'dm' ? `<button class="icon-btn" id="dmCall" aria-label="مكالمة صوتية">${ICON.phone}</button>` : `<button class="icon-btn" id="voiceBtn" aria-label="نقاش صوتي">${ICON.mic}</button>`}
         <button class="icon-btn" id="moreBtn" aria-label="المزيد">${ICON.more}</button>
       </div>
@@ -230,7 +247,7 @@
     const c = room.call;
     const inIt = c && RTC.state.callId === c.id;
     $('#callBar').innerHTML = c && !inIt ? `<div class="callbar"><span class="live-pill" style="color:#F0C56E"></span>
-      <span class="grow">نقاش صوتي: ${esc(c.title)} — ${c.speakers.length} يتحدث${c.listeners ? ` · ${c.listeners} يستمع` : ''}</span>
+      <span class="grow">نقاش صوتي: ${esc(c.title)} — ${c.speakers.length} يتحدث${c.listeners ? `، ${c.listeners} يستمع` : ''}</span>
       <button class="btn sm gum" data-join="speaker">تحدث</button><button class="btn sm ghost" style="color:#fff;border-color:#fff" data-join="listener">استمع</button></div>` : '';
     $('#callBar').querySelectorAll('[data-join]').forEach(b => b.onclick = () => joinCall(c.id, b.dataset.join));
   }
@@ -316,7 +333,7 @@
         try {
           if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
           else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
-          else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن · ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
+          else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن، ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
           else if (a === 'leave') { await post(`/api/groups/${encodeURIComponent(room.id)}/leave`); closeModal(); go('rooms'); }
           else { await post(`/api/rooms/${encodeURIComponent(room.id)}/moderate`, { action: a }); closeModal(); viewRoom(room.id); }
         } catch (err) { App.toast(err.message); }
@@ -406,26 +423,34 @@
   // ======================= النتائج =======================
   const STAGES = [['at_mutamad', 'المعتمد'], ['at_wali', 'الوالي'], ['at_center', 'المركز']];
   function trackHtml(r, events = []) {
-    // مسار النتيجة: المحلية ← المعتمد ← الوالي ← المركز
+    // مسار النتيجة: النقاش ← المعتمد ← الوالي ← المركز ← التنفيذ
     const s = r.status;
-    const rejectedAt = s === 'rejected' ? ({ submitted: 'at_mutamad', raise: 'at_wali', federal: 'at_center' }[[...events].reverse().find(e => e.action !== 'reject' && e.action !== 'comment')?.action] || 'at_mutamad') : null;
-    const order = ['open', 'at_mutamad', 'at_wali', 'at_center'];
-    const reached = s === 'approved_state' ? 2 : s === 'approved_national' ? 3 : s === 'rejected' ? order.indexOf(rejectedAt) : order.indexOf(s);
-    const nodes = [['open', 'النقاش'], ...STAGES];
+    const labels = ['النقاش', 'المعتمد', 'الوالي', 'المركز', 'التنفيذ'];
+    const cls = ['', '', '', '', ''];
+    const idx = { open: 0, at_mutamad: 1, at_wali: 2, at_center: 3 };
+    const implemented = ['approved_state', 'approved_national', 'in_progress', 'implemented'].includes(s);
+    if (s in idx) { for (let i = 0; i < idx[s]; i++) cls[i] = 'done'; cls[idx[s]] = 'here'; }
+    else if (s === 'rejected') {
+      const last = [...events].reverse().find(e => ['submitted', 'raise', 'federal'].includes(e.action))?.action;
+      const at = { submitted: 1, raise: 2, federal: 3 }[last] || 1;
+      for (let i = 0; i < at; i++) cls[i] = 'done'; cls[at] = 'no';
+    } else if (implemented) {
+      const national = (r.implLevel || (s === 'approved_national' ? 'national' : 'state')) === 'national';
+      for (let i = 0; i <= 3; i++) cls[i] = 'done';
+      if (!national) cls[3] = 'skip';
+      cls[4] = s === 'implemented' ? 'done' : 'here';
+    }
     let html = '';
-    nodes.forEach(([k, label], i) => {
-      let cls = i < reached ? 'done' : i === reached ? 'here' : '';
-      if (s === 'rejected' && i === reached) cls = 'no';
-      if ((s === 'approved_state' && i === 2) || (s === 'approved_national' && i === 3)) cls = 'done';
-      if (i > 0) html += `<span class="seg ${i <= reached ? 'done' : ''} ${i === reached + 1 && s !== 'rejected' && s !== 'open' && !s.startsWith('approved') ? '' : ''}"></span>`;
-      html += `<span class="node ${cls}"><i></i>${label}</span>`;
+    labels.forEach((label, i) => {
+      if (i > 0) html += `<span class="seg ${['done', 'skip'].includes(cls[i]) || (cls[i] === 'here' && i === 4) || cls[i - 1] === 'skip' && cls[i] ? 'done' : ''} ${s === 'in_progress' && i === 4 ? 'flow' : ''}"></span>`;
+      html += `<span class="node ${cls[i]}"><i></i>${label}</span>`;
     });
     return `<div class="track" aria-label="مرحلة النتيجة: ${esc(r.statusName)}">${html}</div>`;
   }
   function resultCard(r) {
     return `<button class="result-card" data-result="${r.id}">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><h3>${esc(r.title)}</h3><span class="status ${r.status}">${esc(r.statusName)}</span></div>
-      <div class="origin">صادرة من محلية ${esc(r.localityName)}، ولاية ${esc(r.stateName)} · ${esc(r.sectorName)}</div>
+      <div class="origin">صادرة من محلية ${esc(r.localityName)}، ولاية ${esc(r.stateName)}، ${esc(r.sectorName)}</div>
       ${r.summary ? `<p style="margin:8px 0 0">${esc(r.summary)}</p>` : ''}
       ${trackHtml(r)}
       <div class="meta-row"><span>بقلم ${esc(r.author.name)}</span><span>${r.support} تأييد</span><span>${r.comments} رأي</span><span>${fmtDate(r.updatedAt)}</span></div>
@@ -436,7 +461,7 @@
     const f = App.resFilter || (App.resFilter = { state: '', sector: '', status: '' });
     const qs = new URLSearchParams({ view, ...(view ? {} : f) });
     const list = await api('/api/results?' + qs);
-    const chips = [['', 'كل النتائج'], ['inbox', `تنتظر قراري${App.inbox ? ` (${App.inbox})` : ''}`], ['mine', 'نتائجي']];
+    const chips = [['', 'كل النتائج'], ['inbox', `تنتظر قراري${App.inbox ? ` (${App.inbox})` : ''}`], ['done', 'المنفّذة'], ['mine', 'نتائجي']];
     page(`
       <div class="section-title"><h2>النتائج</h2><button class="btn sm gum" id="newRes">اكتب نتيجة</button></div>
       <div class="chips" style="margin-bottom:12px">${chips.map(([v, t]) => `<button class="chip" data-view="${v}" aria-pressed="${v === view}">${t}</button>`).join('')}</div>
@@ -475,7 +500,7 @@
       };
     });
   }
-  const ACTION_NAME = { created: 'كتب النتيجة وطرحها للنقاش', submitted: 'قدّمها إلى المعتمد', raise: 'رفعها إلى الوالي', approve: 'اعتمدها', reject: 'رفضها', federal: 'طلب دعم المركز ورفعها للوزارة المختصة' };
+  const ACTION_NAME = { created: 'كتب النتيجة وطرحها للنقاش', submitted: 'قدّمها إلى المعتمد', raise: 'رفعها إلى الوالي', approve: 'اعتمدها', reject: 'رفضها', federal: 'طلب دعم المركز ورفعها للوزارة المختصة', start: 'بدأ التنفيذ', progress: 'أضاف تحديثاً عن التنفيذ', done: 'أعلن اكتمال التنفيذ' };
   async function viewResult(id) {
     loading();
     let r; try { r = await api('/api/results/' + id); } catch (e) { page(`<div class="empty">${esc(e.message)}</div>`); return; }
@@ -483,15 +508,21 @@
       at_mutamad: [['raise', 'ارفعها للوالي', 'btn'], ['reject', 'ارفض', 'btn red']],
       at_wali: [['approve', 'اعتمدها للتنفيذ في الولاية', 'btn gum'], ['federal', 'الولاية تحتاج دعم المركز — ارفعها', 'btn'], ['reject', 'ارفض', 'btn red']],
       at_center: [['approve', 'اعتمدها قومياً', 'btn gum'], ['reject', 'ارفض', 'btn red']],
+      approved_state: [['start', 'ابدأ التنفيذ', 'btn gum']],
+      approved_national: [['start', 'ابدأ التنفيذ', 'btn gum']],
+      in_progress: [['progress', 'أضف تحديثاً عن التنفيذ', 'btn'], ['done', 'تم التنفيذ', 'btn gum']],
     }[r.status] || [];
-    const whoDecides = { at_mutamad: 'معتمد المحلية', at_wali: 'والي الولاية', at_center: `وزير ${r.ministry} أو رئيس الوزراء أو رئيس الدولة` }[r.status];
+    const implStage = ['approved_state', 'approved_national', 'in_progress'].includes(r.status);
+    const centerName = `وزير ${r.ministry} أو رئيس الوزراء أو رئيس الدولة`;
+    const whoDecides = { at_mutamad: 'معتمد المحلية', at_wali: 'والي الولاية', at_center: centerName }[r.status]
+      || (implStage ? `متابعة التنفيذ عند ${(r.implLevel || (r.status === 'approved_national' ? 'national' : 'state')) === 'national' ? centerName : 'والي الولاية'}` : null);
     page(`
       <button class="back" onclick="history.back()">${ICON.back} رجوع</button>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><span class="status ${r.status}">${esc(r.statusName)}</span><span class="small muted">${esc(r.sectorName)}</span></div>
       <h2 style="font-size:23px">${esc(r.title)}</h2>
-      <div class="origin" style="margin-top:4px">صادرة من محلية ${esc(r.localityName)}، ولاية ${esc(r.stateName)} · بقلم ${esc(r.author.name)} · ${fmtDate(r.createdAt)}</div>
+      <div class="origin" style="margin-top:4px">صادرة من محلية ${esc(r.localityName)}، ولاية ${esc(r.stateName)}، بقلم ${esc(r.author.name)}، ${fmtDate(r.createdAt)}</div>
       ${trackHtml(r, r.events)}
-      ${whoDecides ? `<p class="small muted" style="margin:0 0 12px">القرار الآن عند ${whoDecides}${r.deciders.length ? `: <b>${r.deciders.map(d => esc(d.name)).join('، ')}</b>` : ' — المنصب شاغر، فينتقل القرار للمستوى الأعلى'}</p>` : ''}
+      ${whoDecides ? `<p class="small muted" style="margin:0 0 12px">${implStage ? '' : 'القرار الآن عند '}${whoDecides}${r.deciders.length ? `: <b>${r.deciders.map(d => esc(d.name)).join('، ')}</b>` : ' — المنصب شاغر، فينتقل القرار للمستوى الأعلى'}</p>` : ''}
       ${r.summary ? `<p style="font-weight:500">${esc(r.summary)}</p>` : ''}
       <div class="result-body">${esc(r.body)}</div>
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
@@ -499,11 +530,11 @@
         ${r.status === 'open' && r.author.id === App.me.id ? `<button class="btn gum" id="submitBtn">قدّمها للمعتمد</button>` : ''}
         ${r.sourceRoom ? `<button class="btn quiet" id="srcBtn">افتح النقاش الأصلي</button>` : ''}
       </div>
-      ${r.canDecide ? `<div class="decide"><h3>القرار بيدك</h3>
-        <p class="small" style="margin:0 0 10px;color:#B9C7CE">${r.status === 'at_wali' ? 'إن استطاعت الولاية تنفيذها اعتمدها. وإن احتاجت تمويلاً أو قراراً قومياً ارفعها للمركز.' : r.status === 'at_mutamad' ? 'ارفعها للوالي إن كانت مفيدة للمحلية، أو ارفضها مع ذكر السبب.' : 'المركز يساعد الولاية حين تعجز عن التنفيذ وحدها.'}</p>
-        <textarea id="decNote" placeholder="ملاحظتك أو سبب القرار (مطلوب عند الرفض)"></textarea>
+      ${r.canDecide ? `<div class="decide"><h3>${implStage ? 'متابعة التنفيذ بيدك' : 'القرار بيدك'}</h3>
+        <p class="small" style="margin:0 0 10px;color:#B9C7CE">${implStage ? 'اكتب للمواطنين ما تم على أرض الواقع: الميزانية، المقاول، نسبة الإنجاز. كل تحديث يظهر في مسار النتيجة.' : r.status === 'at_wali' ? 'إن استطاعت الولاية تنفيذها اعتمدها. وإن احتاجت تمويلاً أو قراراً قومياً ارفعها للمركز.' : r.status === 'at_mutamad' ? 'ارفعها للوالي إن كانت مفيدة للمحلية، أو ارفضها مع ذكر السبب.' : 'المركز يساعد الولاية حين تعجز عن التنفيذ وحدها.'}</p>
+        <textarea id="decNote" placeholder="${implStage ? 'ما الذي أُنجز؟ (مطلوب للتحديث وإعلان الاكتمال)' : 'ملاحظتك أو سبب القرار (مطلوب عند الرفض)'}"></textarea>
         <div class="acts">${acts.map(([a, t, c]) => `<button class="${c} sm" data-dec="${a}">${t}</button>`).join('')}</div></div>` : ''}
-      <div class="section-title"><h3>مسار القرار</h3></div>
+      <div class="section-title"><h3>مسار القرار والتنفيذ</h3></div>
       <ul class="timeline">${r.events.map(e => `<li class="${e.action === 'reject' ? 'reject' : ''}"><b>${esc(e.user?.name || '')}</b>${e.office_title ? ` <span class="small muted">(${esc(e.office_title)})</span>` : ''} ${ACTION_NAME[e.action] || e.action}<div class="small muted">${fmtDate(e.created_at)} ${fmtTime(e.created_at)}</div>${e.note ? `<div style="margin-top:4px">«${esc(e.note)}»</div>` : ''}</li>`).join('')}</ul>
       <div class="section-title"><h3>آراء الأعضاء (${r.commentList.length})</h3></div>
       <div class="list" style="padding:0 14px">${r.commentList.map(c => `<div class="comment"><div class="small"><b>${esc(c.user.name)}</b> ${stamp(c.user.office)} <span class="muted">${c.user.office ? '' : esc(c.user.localityName) + '،'} ${esc(c.user.stateName)}</span></div><div style="white-space:pre-wrap">${esc(c.body)}</div></div>`).join('') || '<p class="muted">لا آراء بعد — كن أول من يعلّق.</p>'}</div>
@@ -525,7 +556,7 @@
     return `<div class="seat">${u ? av(u) : '<span class="av" style="background:var(--line);color:var(--muted)">—</span>'}
       <div class="grow"><div class="office">${esc(h.office.title)}</div>
       <div class="holder">${u ? esc(u.name) : '<span class="vacant">شاغر</span>'}</div>
-      ${h.openElection ? `<div class="small" style="color:#8A5B0D">انتخاب مفتوح · ${left(h.openElection.closesAt)}</div>` : ''}</div>
+      ${h.openElection ? `<div class="small" style="color:#8A5B0D">انتخاب مفتوح، ${left(h.openElection.closesAt)}</div>` : ''}</div>
       ${u && u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="اتصل">${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="راسل">${ICON.msg}</button>` : ''}
       ${!u || h.openElection ? `<button class="btn sm ${h.openElection ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب' : 'ترشح'}</button>` : ''}
     </div>`;
@@ -545,8 +576,8 @@
     const users = {}; g.nation.concat(g.states.map(s => s.wali)).forEach(h => h.holder && (users[h.holder.id] = h.holder));
     const [pres, pm, ...ministers] = g.nation;
     const head = (h) => `<div class="head-seat two"><span class="office">${esc(h.office.title)}</span><span class="holder">${h.holder ? esc(h.holder.name) : 'شاغر'}</span>
-      ${h.holder ? `<span class="small" style="color:#B9C7CE">منذ ${fmtDate(h.since)} · تنتهي الولاية ${fmtDate(h.termEnd)}</span>` : ''}
-      <span style="display:flex;gap:6px;margin-top:4px">${h.holder && h.holder.id !== App.me.id ? `<button class="btn sm gum" data-call="${h.holder.id}">اتصل</button>` : ''}${!h.holder || h.openElection ? `<button class="btn sm ${h.holder ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب · ' + left(h.openElection.closesAt) : 'ترشح'}</button>` : ''}</span></div>`;
+      ${h.holder ? `<span class="small" style="color:#B9C7CE">منذ ${fmtDate(h.since)}، تنتهي الولاية ${fmtDate(h.termEnd)}</span>` : ''}
+      <span style="display:flex;gap:6px;margin-top:4px">${h.holder && h.holder.id !== App.me.id ? `<button class="btn sm gum" data-call="${h.holder.id}">اتصل</button>` : ''}${!h.holder || h.openElection ? `<button class="btn sm ${h.holder ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب، ' + left(h.openElection.closesAt) : 'ترشح'}</button>` : ''}</span></div>`;
     page(`
       <div class="section-title"><h2>الحكومة الاتحادية — الخرطوم</h2><button class="btn sm gum" id="elBtn">الانتخابات</button></div>
       <p class="muted small" style="margin-top:-4px">كل المناصب بالانتخاب. الوالي ينتخبه مواطنو ولايته، والمعتمد ينتخبه مواطنو محليته، والحكومة الاتحادية ينتخبها كل الأعضاء. مدة المنصب ${App.meta.termDays} يوماً.</p>
@@ -567,11 +598,11 @@
     App.seats = Object.fromEntries([[s.wali.office.id, s.wali], ...s.localities.map(l => [l.office.id, l])]);
     page(`
       <button class="back" onclick="history.back()">${ICON.back} الحكومة</button>
-      <div class="section-title"><h2>ولاية ${esc(s.name)}</h2><span class="small muted">العاصمة ${esc(s.capital)} · ${s.citizens} مواطن</span></div>
+      <div class="section-title"><h2>ولاية ${esc(s.name)}</h2><span class="small muted">العاصمة ${esc(s.capital)}، ${s.citizens} مواطن</span></div>
       <div class="list" style="margin-bottom:8px">${seat(s.wali)}</div>
       <button class="btn sm quiet" data-goroom="state:${s.id}">ادخل ساحة الولاية</button>
       <div class="section-title"><h3>المحليات ومعتمدوها</h3></div>
-      <div class="list">${s.localities.map(l => `${seat(l)}<div style="padding:0 14px 10px;margin-top:-6px;border-bottom:1px solid var(--line)" class="small muted">${l.citizens} مواطن · <a href="#/room/${encodeURIComponent('loc:' + l.id)}">ساحة محلية ${esc(l.name)}</a></div>`).join('')}</div>
+      <div class="list">${s.localities.map(l => `${seat(l)}<div style="padding:0 14px 10px;margin-top:-6px;border-bottom:1px solid var(--line)" class="small muted">${l.citizens} مواطن، <a href="#/room/${encodeURIComponent('loc:' + l.id)}">ساحة محلية ${esc(l.name)}</a></div>`).join('')}</div>
     `);
     const users = {}; [s.wali, ...s.localities].forEach(h => h.holder && (users[h.holder.id] = h.holder));
     bindPeople(main().firstElementChild, users);
@@ -612,7 +643,7 @@
     page(`<button class="back" onclick="history.back()">${ICON.back} رجوع</button>
       <div class="section-title"><h2>الانتخابات المفتوحة</h2></div>
       ${d.open.length ? d.open.map(el).join('') : `<div class="empty">لا يوجد انتخاب مفتوح. المناصب الشاغرة تنتظر من يترشح لها — افتح «الحكومة» واختر منصباً.</div>`}
-      ${d.recent.length ? `<div class="section-title"><h3>نتائج الانتخابات الأخيرة</h3></div><div class="list">${d.recent.map(e => `<div class="row"><span class="grow"><span class="title">${esc(e.office.title)}</span><span class="sub">فاز ${esc(e.winner?.name || '')} · ${fmtDate(e.closesAt)}</span></span></div>`).join('')}</div>` : ''}`);
+      ${d.recent.length ? `<div class="section-title"><h3>نتائج الانتخابات الأخيرة</h3></div><div class="list">${d.recent.map(e => `<div class="row"><span class="grow"><span class="title">${esc(e.office.title)}</span><span class="sub">فاز ${esc(e.winner?.name || '')}، ${fmtDate(e.closesAt)}</span></span></div>`).join('')}</div>` : ''}`);
     const users = {}; d.open.forEach(e => e.candidates.forEach(c => users[c.user.id] = c.user));
     App.seats = {};
     main().onclick = async (e) => {
@@ -639,7 +670,7 @@
     const load = async () => {
       const list = await api('/api/players?' + new URLSearchParams(f));
       const users = Object.fromEntries(list.map(u => [u.id, u]));
-      $('#plist').innerHTML = list.length ? `<div class="list">${list.map(u => `<div class="row">${av(u)}<span class="grow"><span class="title">${esc(u.name)} ${u.id === App.me.id ? '<span class="small muted">(أنت)</span>' : ''}</span><span class="sub">${u.office ? esc(u.office.title) : `مواطن · ${esc(u.localityName)}، ${esc(u.stateName)}`}</span></span>
+      $('#plist').innerHTML = list.length ? `<div class="list">${list.map(u => `<div class="row">${av(u)}<span class="grow"><span class="title">${esc(u.name)} ${u.id === App.me.id ? '<span class="small muted">(أنت)</span>' : ''}</span><span class="sub">${u.office ? esc(u.office.title) : `مواطن، ${esc(u.localityName)}، ${esc(u.stateName)}`}</span></span>
         ${u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="مكالمة صوتية" ${u.online ? '' : 'style="opacity:.4"'}>${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="رسالة">${ICON.msg}</button>` : ''}</div>`).join('')}</div>` : '<div class="empty">لا يوجد أعضاء بهذه التصفية</div>';
       App.plUsers = users;
     };
@@ -665,6 +696,23 @@
     });
   }
 
+  // ======================= التثبيت على الجوال =======================
+  const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); App.installEvt = e; if (location.hash.startsWith('#/rooms') || !location.hash) { const b = $('#installBanner'); if (!b && App.me) route(); } });
+  window.addEventListener('appinstalled', () => { App.installEvt = null; App.toast('ثُبّت التطبيق على جوالك'); $('#installBanner')?.remove(); });
+  function installBannerHtml() {
+    if (isStandalone() || store.get('installDismissed')) return '';
+    if (!App.installEvt && !isIOS()) return '';
+    return `<div class="install" id="installBanner">${ICON.river}<div style="flex:1"><b>ثبّت شمارات سودانية على جوالك</b><div class="small">${App.installEvt ? 'يفتح من الشاشة الرئيسية مثل أي تطبيق' : 'من زر المشاركة في سفاري اختر «إضافة إلى الشاشة الرئيسية»'}</div></div>${App.installEvt ? '<button class="btn sm gum" data-install>ثبّت</button>' : ''}<button class="icon-btn" data-dismiss aria-label="إخفاء" style="color:#fff">✕</button></div>`;
+  }
+  function bindInstall(el) {
+    el.onclick = async (e) => {
+      if (e.target.closest('[data-dismiss]')) { store.set('installDismissed', '1'); el.remove(); return; }
+      if (e.target.closest('[data-install]') && App.installEvt) { App.installEvt.prompt(); await App.installEvt.userChoice; App.installEvt = null; el.remove(); }
+    };
+  }
+
   // ======================= ملفي =======================
   async function viewMe() {
     await refreshMe();
@@ -676,10 +724,44 @@
         <div class="row"><span class="grow"><span class="sub">المحلية</span><span class="title">${esc(m.localityName)}</span></span></div>
         ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مشرف التطبيق — يحسم القرارات حين تكون كل المناصب شاغرة، ويستطيع إنهاء الاقتراع</span></span></div>' : ''}
       </div>
-      <div style="display:flex;gap:8px;margin-top:16px"><button class="btn quiet" onclick="location.hash='#/results/mine'">نتائجي</button><button class="btn ghost" id="logout">تسجيل الخروج</button></div>`);
+      <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn quiet" onclick="location.hash='#/results/mine'">نتائجي</button>${!isStandalone() && App.installEvt ? '<button class="btn gum" id="installBtn">ثبّت التطبيق على جوالك</button>' : ''}<button class="btn ghost" id="logout">تسجيل الخروج</button></div>
+      <div class="section-title"><h3>تغيير كلمة المرور</h3></div>
+      <form id="pwForm" class="list" style="padding:14px">
+        <label class="field"><span>كلمة المرور الحالية</span><input type="password" name="old_password" autocomplete="current-password" required dir="ltr"></label>
+        <label class="field"><span>كلمة المرور الجديدة</span><input type="password" name="new_password" autocomplete="new-password" required dir="ltr" minlength="6"></label>
+        <p class="err" id="pwErr"></p><button class="btn">غيّر كلمة المرور</button>
+      </form>
+      ${m.isAdmin ? '<div id="adminBox"></div>' : ''}`);
+    $('#pwForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/me/password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#pwErr').textContent = ''; App.toast('تغيّرت كلمة المرور'); } catch (err) { $('#pwErr').textContent = err.message; } };
+    $('#installBtn') && ($('#installBtn').onclick = async () => { App.installEvt.prompt(); await App.installEvt.userChoice; App.installEvt = null; viewMe(); });
+    if (m.isAdmin) adminBox();
     $('#logout').onclick = async () => { await post('/api/logout').catch(() => {}); store.set('token', null); location.hash = ''; location.reload(); };
     $('#resign') && ($('#resign').onclick = async () => { if (!confirm('تستقيل من منصبك؟ يصبح المنصب شاغراً')) return; await post('/api/office/resign'); viewMe(); });
     $('#toGov') && ($('#toGov').onclick = () => go('gov'));
+  }
+
+  async function adminBox() {
+    const d = await api('/api/admin/stats');
+    const order = ['open', 'at_mutamad', 'at_wali', 'at_center', 'approved_state', 'approved_national', 'in_progress', 'implemented', 'rejected'];
+    const max = Math.max(1, ...d.byState.map(s => s.users));
+    $('#adminBox').innerHTML = `
+      <div class="section-title"><h2>لوحة المشرف</h2></div>
+      <div class="stats">
+        <div><b>${d.users}</b><span>عضو</span></div><div><b>${d.online}</b><span>متصل الآن</span></div>
+        <div><b>${d.newToday}</b><span>جديد اليوم</span></div><div><b>${d.messagesToday}</b><span>رسالة اليوم</span></div>
+        <div><b>${d.offices}/${d.totalOffices}</b><span>منصب مشغول</span></div><div><b>${d.openElections}</b><span>انتخاب مفتوح</span></div>
+      </div>
+      <div class="section-title"><h3>النتائج حسب المرحلة</h3></div>
+      <div class="list">${order.filter(k => d.results[k]).map(k => `<div class="row"><span class="grow">${esc(d.statusNames[k])}</span><b>${d.results[k]}</b></div>`).join('') || '<div class="empty">لا نتائج بعد</div>'}</div>
+      <div class="section-title"><h3>الأعضاء حسب الولاية</h3></div>
+      <div class="list" style="padding:6px 14px">${d.byState.map(s => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0"><span style="width:96px;flex:none" class="small">${esc(s.name)}</span><span class="bar" style="flex:1;margin:0;height:8px"><i style="width:${Math.round(100 * s.users / max)}%"></i></span><span class="small" style="width:70px;text-align:left">${s.users}، ${s.results} نتيجة</span></div>`).join('')}</div>
+      <div class="section-title"><h3>إعادة تعيين كلمة مرور عضو</h3></div>
+      <form id="rpForm" class="list" style="padding:14px">
+        <label class="field"><span>اسم المستخدم</span><input type="text" name="username" required dir="ltr"></label>
+        <label class="field"><span>كلمة المرور الجديدة</span><input type="text" name="new_password" required dir="ltr" minlength="6"></label>
+        <p class="err" id="rpErr"></p><button class="btn red">عيّن كلمة المرور الجديدة</button>
+      </form>`;
+    $('#rpForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/reset-password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#rpErr').textContent = ''; App.toast('عُيّنت كلمة المرور. أرسلها للعضو ليدخل بها'); } catch (err) { $('#rpErr').textContent = err.message; } };
   }
 
   // ======================= النوافذ =======================
@@ -701,12 +783,14 @@
       if (App.room?.id !== m.room || !$('#msgs')) return;
       const near = $('#msgs').scrollHeight - $('#msgs').scrollTop - $('#msgs').clientHeight < 160;
       $('#msgs').insertAdjacentHTML('beforeend', msgHtml(m));
+      s.emit('room:read', m.room);
       if (near || m.user?.id === App.me.id) scrollBottom();
     });
     s.on('msg:deleted', ({ id }) => { const el = document.querySelector(`#msgs [data-id="${id}"] .bubble`); if (el) el.innerHTML = '<span class="deleted">حُذفت هذه الرسالة</span>'; });
     s.on('room:updated', ({ id }) => { if (App.room?.id === id) viewRoom(id); });
     s.on('room:call', ({ room, call }) => { if (App.room?.id === room) { App.room.call = call; renderCallBar(); } });
     s.on('calls:live', (list) => { App.live = list; setLiveDot(); if (location.hash.startsWith('#/live')) viewLive(); });
+    s.on('unread:ping', () => loadUnread());
     s.on('notify', (n) => { App.toast(n.text, 5000); if (n.kind === 'result' || n.kind === 'office') refreshMe(); });
     s.on('call:incoming', ({ reqId, from }) => {
       modal('مكالمة واردة', `<div class="ring">${av(from, 'lg')}<h2>${esc(from.name)}</h2><p class="muted">${from.office ? esc(from.office.title) : `مواطن من ${esc(from.localityName)}، ${esc(from.stateName)}`}<br>يطلب مكالمة صوتية لمناقشة أمور الدولة</p>
@@ -734,7 +818,9 @@
     await refreshMe();
     window.onhashchange = route;
     route();
+    loadUnread(); setInterval(loadUnread, 20000);
   }
+  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   (async function boot() {
     App.meta = await api('/api/meta');
     if (!store.get('token')) return renderAuth();

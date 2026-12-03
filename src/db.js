@@ -64,5 +64,11 @@ CREATE TABLE IF NOT EXISTS result_comments (
 CREATE TABLE IF NOT EXISTS result_support (result_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (result_id, user_id));
 `);
 
+// ترقيات الجداول للإصدارات الأحدث
+for (const sql of [
+  `ALTER TABLE results ADD COLUMN impl_level TEXT`,
+]) { try { db.exec(sql); } catch (e) { /* العمود موجود */ } }
+db.exec(`CREATE TABLE IF NOT EXISTS room_reads (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room_id, user_id));`);
+
 const q = (sql) => db.prepare(sql);
 module.exports = { db, q, DATA_DIR };

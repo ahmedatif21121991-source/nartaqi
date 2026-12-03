@@ -108,6 +108,9 @@ function postMessage(roomId, userId, kind, body, extra = {}) {
     .run(roomId, userId, kind, body ?? null, extra.audio ?? null, extra.duration ?? null, extra.refId ?? null, now());
   const m = msgView(q(`SELECT * FROM messages WHERE id=?`).get(r.lastInsertRowid));
   io.to(`room:${roomId}`).emit('msg:new', m);
+  if (roomId.startsWith('dm:') || roomId.startsWith('g:')) {
+    for (const r of q(`SELECT user_id FROM room_members WHERE room_id=?`).all(roomId)) if (r.user_id !== userId) io.to(`user:${r.user_id}`).emit('unread:ping');
+  }
   return m;
 }
 function notify(userId, payload) { io.to(`user:${userId}`).emit('notify', payload); }
@@ -154,7 +157,62 @@ app.post('/api/login', (req, res) => {
   res.json({ token, user: pu(u.id) });
 });
 app.post('/api/logout', auth, (req, res) => { q(`DELETE FROM sessions WHERE token=?`).run(req.get('x-token')); res.json({ ok: true }); });
-app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), inbox: inboxFor(req.user).length }));
+app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), inbox: inboxFor(req.user).length + followupsFor(req.user).length }));
+app.post('/api/me/password', auth, (req, res) => {
+  const { old_password, new_password } = req.body || {};
+  const u = q(`SELECT * FROM users WHERE id=?`).get(req.user.id);
+  if (hash(old_password || '', u.salt) !== u.pass_hash) return fail(res, 'كلمة المرور الحالية غير صحيحة');
+  if (!new_password || new_password.length < 6) return fail(res, 'كلمة المرور الجديدة 6 أحرف على الأقل');
+  const salt = crypto.randomBytes(16).toString('hex');
+  q(`UPDATE users SET pass_hash=?, salt=? WHERE id=?`).run(hash(new_password, salt), salt, u.id);
+  q(`DELETE FROM sessions WHERE user_id=? AND token<>?`).run(u.id, req.get('x-token'));
+  res.json({ ok: true });
+});
+
+// ---------- لوحة المشرف ----------
+function adminOnly(req, res, next) { if (!req.user.is_admin) return fail(res, 'لمشرف التطبيق فقط', 403); next(); }
+app.get('/api/admin/stats', auth, adminOnly, (req, res) => {
+  const count = (sql, ...a) => q(sql).get(...a).n;
+  const byStatus = Object.fromEntries(q(`SELECT status, COUNT(*) n FROM results GROUP BY status`).all().map(r => [r.status, r.n]));
+  const byState = S.STATES.map(s => ({ id: s.id, name: s.name, users: count(`SELECT COUNT(*) n FROM users WHERE state=?`, s.id), results: count(`SELECT COUNT(*) n FROM results WHERE state=?`, s.id) }))
+    .sort((a, b) => b.users - a.users);
+  res.json({
+    users: count(`SELECT COUNT(*) n FROM users`), online: online.size,
+    newToday: count(`SELECT COUNT(*) n FROM users WHERE created_at>?`, now() - DAY),
+    messagesToday: count(`SELECT COUNT(*) n FROM messages WHERE created_at>? AND user_id IS NOT NULL`, now() - DAY),
+    offices: count(`SELECT COUNT(*) n FROM office_holders`), totalOffices: S.OFFICES.length,
+    openElections: count(`SELECT COUNT(*) n FROM elections WHERE status='open'`),
+    liveCalls: calls.size, results: byStatus, byState, statusNames: STATUS,
+  });
+});
+app.post('/api/admin/reset-password', auth, adminOnly, (req, res) => {
+  const { username, new_password } = req.body || {};
+  const u = q(`SELECT id FROM users WHERE username=?`).get(String(username || '').trim());
+  if (!u) return fail(res, 'لا يوجد عضو بهذا الاسم');
+  if (!new_password || new_password.length < 6) return fail(res, 'كلمة المرور الجديدة 6 أحرف على الأقل');
+  const salt = crypto.randomBytes(16).toString('hex');
+  q(`UPDATE users SET pass_hash=?, salt=? WHERE id=?`).run(hash(new_password, salt), salt, u.id);
+  q(`DELETE FROM sessions WHERE user_id=?`).run(u.id);
+  res.json({ ok: true });
+});
+
+// ---------- الرسائل غير المقروءة ----------
+const maxMsg = q(`SELECT COALESCE(MAX(id),0) m FROM messages WHERE room_id=?`);
+function markRead(roomId, uid) {
+  q(`INSERT INTO room_reads VALUES (?,?,?) ON CONFLICT(room_id,user_id) DO UPDATE SET last_id=excluded.last_id`).run(roomId, uid, maxMsg.get(roomId).m);
+}
+function unreadFor(user) {
+  const ids = ['nation', `state:${user.state}`, `loc:${user.locality}`, ...q(`SELECT room_id FROM room_members WHERE user_id=?`).all(user.id).map(r => r.room_id)];
+  const out = {}; let total = 0;
+  for (const id of ids) {
+    const r = q(`SELECT last_id FROM room_reads WHERE room_id=? AND user_id=?`).get(id, user.id);
+    if (!r) { markRead(id, user.id); continue; } // أول مرة: لا نُغرق العضو الجديد برسائل قديمة
+    const n = q(`SELECT COUNT(*) n FROM messages WHERE room_id=? AND id>? AND deleted=0 AND (user_id IS NULL OR user_id<>?)`).get(id, r.last_id, user.id).n;
+    if (n) { out[id] = n; total += n; }
+  }
+  return { total, rooms: out };
+}
+app.get('/api/unread', auth, (req, res) => res.json(unreadFor(req.user)));
 
 app.get('/api/players', auth, (req, res) => {
   const { q: term = '', state = '', onlineOnly } = req.query;
@@ -404,7 +462,10 @@ app.post('/api/rooms/:id/voice', auth, express.raw({ type: () => true, limit: '4
 const STATUS = {
   open: 'مطروحة للنقاش', at_mutamad: 'عند المعتمد', at_wali: 'عند الوالي', at_center: 'عند المركز',
   approved_state: 'معتمدة في الولاية', approved_national: 'معتمدة قومياً', rejected: 'مرفوضة',
+  in_progress: 'قيد التنفيذ', implemented: 'تم التنفيذ',
 };
+const DECISION_STAGES = ['at_mutamad', 'at_wali', 'at_center'];
+const IMPL_STAGES = ['approved_state', 'approved_national', 'in_progress'];
 // من يملك القرار في كل مرحلة — إن كان المنصب شاغراً ينتقل القرار للمستوى الأعلى، ثم لمشرف التطبيق
 function deciders(r) {
   const center = [officeHolder(`minister:${r.sector}`), officeHolder('pm'), officeHolder('president')].filter(Boolean);
@@ -413,10 +474,15 @@ function deciders(r) {
   if (r.status === 'at_mutamad') return mut ? [mut] : wali ? [wali] : center;
   if (r.status === 'at_wali') return wali ? [wali] : center;
   if (r.status === 'at_center') return center;
+  // التنفيذ: من اعتمدها يتابع تنفيذها — الوالي للنتائج الولائية، والمركز للقومية
+  if (IMPL_STAGES.includes(r.status)) {
+    const level = r.impl_level || (r.status === 'approved_national' ? 'national' : 'state');
+    return level === 'state' ? (wali ? [wali] : center) : center;
+  }
   return [];
 }
 function canDecide(r, user) {
-  if (!['at_mutamad', 'at_wali', 'at_center'].includes(r.status)) return false;
+  if (!DECISION_STAGES.includes(r.status) && !IMPL_STAGES.includes(r.status)) return false;
   const d = deciders(r);
   return d.includes(user.id) || (!!user.is_admin && d.length === 0);
 }
@@ -427,7 +493,7 @@ function resultView(r, user, full = false) {
     summary: r.summary, state: r.state, stateName: S.STATE_MAP[r.state]?.name, locality: r.locality, localityName: S.localityName(r.locality),
     status: r.status, statusName: STATUS[r.status], author: pu(r.author_id), createdAt: r.created_at, updatedAt: r.updated_at,
     support, comments, iSupport: !!q(`SELECT 1 FROM result_support WHERE result_id=? AND user_id=?`).get(r.id, user.id),
-    canDecide: canDecide(r, user), deciders: deciders(r).map(pu), sourceRoom: r.source_room };
+    canDecide: canDecide(r, user), implLevel: r.impl_level, deciders: deciders(r).map(pu), sourceRoom: r.source_room };
   if (full) {
     v.body = r.body;
     v.events = q(`SELECT * FROM result_events WHERE result_id=? ORDER BY id`).all(r.id).map(e => ({ ...e, user: e.user_id ? pu(e.user_id) : null }));
@@ -439,6 +505,9 @@ function resultView(r, user, full = false) {
 function inboxFor(user) {
   return q(`SELECT * FROM results WHERE status IN ('at_mutamad','at_wali','at_center') ORDER BY updated_at DESC`).all().filter(r => canDecide(r, user));
 }
+function followupsFor(user) {
+  return q(`SELECT * FROM results WHERE status IN ('approved_state','approved_national','in_progress') ORDER BY updated_at DESC`).all().filter(r => canDecide(r, user));
+}
 function logEvent(r, user, action, note) {
   const off = user ? userOffice(user.id) : null;
   q(`INSERT INTO result_events (result_id, user_id, action, office_title, note, created_at) VALUES (?,?,?,?,?,?)`)
@@ -447,7 +516,8 @@ function logEvent(r, user, action, note) {
 app.get('/api/results', auth, (req, res) => {
   const { status = '', state = '', sector = '', view = '' } = req.query;
   let rows;
-  if (view === 'inbox') rows = inboxFor(req.user);
+  if (view === 'inbox') rows = [...inboxFor(req.user), ...followupsFor(req.user)];
+  else if (view === 'done') rows = q(`SELECT * FROM results WHERE status IN ('in_progress','implemented') ORDER BY updated_at DESC LIMIT 100`).all();
   else rows = q(`SELECT * FROM results WHERE (?='' OR status=?) AND (?='' OR state=?) AND (?='' OR sector=?) AND (?<>'mine' OR author_id=?) ORDER BY updated_at DESC LIMIT 100`)
     .all(status, status, state, state, sector, sector, view, req.user.id);
   res.json(rows.map(r => resultView(r, req.user)));
@@ -490,16 +560,23 @@ app.post('/api/results/:id/decide', auth, (req, res) => {
     at_mutamad: { reject: 'rejected', raise: 'at_wali' },
     at_wali: { reject: 'rejected', approve: 'approved_state', federal: 'at_center' },
     at_center: { reject: 'rejected', approve: 'approved_national' },
+    approved_state: { start: 'in_progress' },
+    approved_national: { start: 'in_progress' },
+    in_progress: { progress: 'in_progress', done: 'implemented' },
   }[r.status]?.[action];
   if (!next) return fail(res, 'هذا الإجراء غير متاح في هذه المرحلة');
   if (action === 'reject' && n.length < 5) return fail(res, 'اكتب سبب الرفض حتى يستفيد صاحب الفكرة');
-  q(`UPDATE results SET status=?, updated_at=? WHERE id=?`).run(next, now(), r.id);
+  if ((action === 'progress' || action === 'done') && n.length < 5) return fail(res, 'اكتب ما تم إنجازه حتى يتابع المواطنون التنفيذ');
+  const level = next === 'approved_state' ? 'state' : next === 'approved_national' ? 'national' : r.impl_level;
+  q(`UPDATE results SET status=?, impl_level=?, updated_at=? WHERE id=?`).run(next, level, now(), r.id);
   const row = q(`SELECT * FROM results WHERE id=?`).get(r.id);
   logEvent(row, req.user, action, n);
   notify(r.author_id, { kind: 'result', id: r.id, text: `«${r.title}»: ${STATUS[next]}` });
   deciders(row).forEach(uid => notify(uid, { kind: 'result', id: r.id, text: `طلب مرفوع إليك: ${r.title}` }));
   if (next === 'approved_state') postMessage(`state:${r.state}`, null, 'result', `✅ الوالي اعتمد النتيجة: ${r.title}`, { refId: r.id });
   if (next === 'approved_national') postMessage('nation', null, 'result', `✅ المركز اعتمد النتيجة: ${r.title}`, { refId: r.id });
+  if (action === 'start') postMessage(r.impl_level === 'national' || r.status === 'approved_national' ? 'nation' : `state:${r.state}`, null, 'result', `🛠 بدأ تنفيذ: ${r.title}`, { refId: r.id });
+  if (action === 'done') { postMessage(`loc:${r.locality}`, null, 'result', `🎉 تم تنفيذ: ${r.title}`, { refId: r.id }); postMessage('nation', null, 'result', `🎉 تم تنفيذ نتيجة من محلية ${S.localityName(r.locality)}: ${r.title}`, { refId: r.id }); }
   if (next === 'at_center') postMessage('nation', null, 'result', `ولاية ${S.STATE_MAP[r.state].name} تطلب دعم المركز: ${r.title}`, { refId: r.id });
   res.json(resultView(row, req.user, true));
 });
@@ -595,10 +672,12 @@ io.on('connection', (socket) => {
     if (!canAccessRoom(room, me())) return ack(cb, { error: 'هذه المجموعة مغلقة' });
     [...socket.rooms].filter(r => r.startsWith('room:')).forEach(r => socket.leave(r));
     socket.join(`room:${roomId}`);
+    markRead(roomId, uid);
     const c = [...calls.values()].find(x => x.roomId === roomId);
     ack(cb, { ok: true, call: c ? callView(c) : null });
   });
   socket.on('room:leave', (roomId) => socket.leave(`room:${roomId}`));
+  socket.on('room:read', (roomId) => { if (socket.rooms.has(`room:${roomId}`)) markRead(roomId, uid); });
   socket.on('msg:send', ({ room: roomId, body }, cb) => {
     const room = getRoom.get(roomId); const u = me();
     const err = room ? canPost(room, u) : 'القاعة غير موجودة'; if (err) return ack(cb, { error: err });
