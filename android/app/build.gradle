@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+// رقم الإصدار يتزايد مع كل بناء على GitHub
+def buildNumber = (System.getenv('VERSION_CODE') ?: '1').toInteger()
+
+android {
+    namespace 'app.shamarat.sudan'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.shamarat.sudan'
+        minSdk 21
+        targetSdk 34
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('../shamarat-release.jks')
+            storePassword System.getenv('KEYSTORE_PASSWORD')
+            keyAlias 'shamarat'
+            keyPassword System.getenv('KEYSTORE_PASSWORD')
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}
