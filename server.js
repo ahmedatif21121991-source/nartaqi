@@ -12,6 +12,7 @@ const Push = require('./src/push');
 const Kumsari = require('./src/kumsari');
 const Mod = require('./src/moderation');
 const Econ = require('./src/economy');
+const Acc = require('./src/accounts');
 const compression = require('compression');
 
 const PORT = process.env.PORT || 3000;
@@ -165,7 +166,8 @@ app.get('/api/meta', (req, res) => {
   res.json({
     states: S.STATES.map(s => ({ id: s.id, name: s.name, capital: s.capital, localities: s.localities.map((l, i) => ({ id: S.localityId(s.id, i), name: l })) })),
     ministries: S.MINISTRIES, electionHours: ELECTION_HOURS, termDays: TERM_DAYS, maxSpeakers: MAX_SPEAKERS,
-    ice: iceServers(),
+    ice: iceServers(), googleClientId: process.env.GOOGLE_CLIENT_ID || null,
+    apk: process.env.APK_URL || 'https://github.com/ahmedatif21121991-source/nartaqi/releases/latest/download/shamarat.apk',
   });
 });
 // خوادم الاتصال: STUN مجاني دائماً، وTURN من Cloudflare (بيانات مؤقتة تتجدد) أو من متغيرات البيئة
@@ -243,41 +245,86 @@ function eligibility(user) {
 }
 const deviceOf = (req) => String(req.get('x-device') || '').slice(0, 64) || null;
 
-app.post('/api/register', (req, res) => {
-  if (limited('reg:' + req.ip, 30, HOUR)) return fail(res, 'تسجيلات كثيرة من هذه الشبكة، حاول بعد قليل', 429);
-  if (!req.body?.accept_terms) return fail(res, 'وافق على شروط الاستخدام وسياسة الخصوصية للمتابعة');
-  const { username, password, display_name, state, locality } = req.body || {};
-  if (!/^[\w؀-ۿ.]{3,24}$/.test(username || '')) return fail(res, 'اسم المستخدم من 3 إلى 24 حرفاً، بلا مسافات');
-  if (!password || password.length < 6) return fail(res, 'كلمة المرور 6 أحرف على الأقل');
+// المطور ومشرفو التطبيق: بالاسم أو بالبريد
+const listEnv = (k) => (process.env[k] || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+const isDevIdentity = (username, email) => listEnv('ADMIN_USERS').includes(String(username || '').toLowerCase()) || (!!email && listEnv('ADMIN_EMAILS').includes(String(email).toLowerCase()));
+function issueSession(uid) {
+  const token = crypto.randomBytes(24).toString('hex');
+  q(`INSERT INTO sessions VALUES (?,?,?)`).run(token, uid, now());
+  return token;
+}
+
+app.get('/api/username-check', (req, res) => {
+  if (limited('uc:' + req.ip, 120, 60e3)) return res.json({ ok: false, message: 'تمهّل قليلاً' });
+  const u = String(req.query.u || '').trim();
+  const problem = u ? Acc.usernameProblem(u) : null;
+  const available = u && !problem ? !Acc.taken(u) : false;
+  res.json({ ok: !!u && !problem && available, message: problem || (u && !available ? 'هذا الاسم مأخوذ، جرّب أحد الاقتراحات' : null), suggestions: Acc.suggestions(String(req.query.name || ''), u) });
+});
+
+function createAccount(req, res, { username, password, display_name, state, locality, email, googleSub }) {
   const dn = String(display_name || '').trim().slice(0, 40);
   if (dn.length < 2) return fail(res, 'اكتب اسمك الذي يظهر للأعضاء');
+  const up = Acc.usernameProblem(username); if (up) return fail(res, 'اسم المستخدم: ' + up);
   if (Mod.check(dn).action !== 'ok' || Mod.check(username).action !== 'ok') return fail(res, 'اختر اسماً لائقاً');
-  if (!S.STATE_MAP[state] || !S.localityName(locality) || !locality.startsWith(state + ':')) return fail(res, 'اختر ولايتك ومحليتك');
-  if (q(`SELECT 1 FROM users WHERE username=?`).get(username)) return fail(res, 'اسم المستخدم مستخدم من قبل، اختر غيره');
+  if (!S.STATE_MAP[state] || !S.localityName(locality) || !String(locality).startsWith(state + ':')) return fail(res, 'اختر ولايتك ومحليتك');
+  if (Acc.taken(username)) return fail(res, 'اسم المستخدم مأخوذ، اختر أحد الاقتراحات');
+  if (email && q(`SELECT 1 FROM users WHERE email=? COLLATE NOCASE`).get(email)) return fail(res, 'هذا البريد مسجّل من قبل. ادخل به من «دخول»');
   const salt = crypto.randomBytes(16).toString('hex');
   const first = !q(`SELECT 1 FROM users LIMIT 1`).get();
-  const admins = (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-  const isAdmin = first || admins.includes(username.toLowerCase()) ? 1 : 0;
+  const isAdmin = first || isDevIdentity(username, email) ? 1 : 0;
   const inviter = req.body.ref ? q(`SELECT id FROM users WHERE invite_code=? AND deleted=0`).get(String(req.body.ref)) : null;
-  const r = q(`INSERT INTO users (username, pass_hash, salt, display_name, state, locality, is_admin, created_at, invited_by, device_id, invite_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(username, hash(password, salt), salt, dn, state, locality, isAdmin, now(), inviter?.id ?? null, deviceOf(req), newInviteCode());
+  const r = q(`INSERT INTO users (username, pass_hash, salt, display_name, state, locality, is_admin, created_at, invited_by, device_id, invite_code, email, google_sub) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(username, hash(password || crypto.randomBytes(24).toString('hex'), salt), salt, dn, state, locality, isAdmin, now(), inviter?.id ?? null, deviceOf(req), newInviteCode(), email || null, googleSub || null);
   if (inviter) {
     const n = q(`SELECT COUNT(*) n FROM users WHERE invited_by=?`).get(inviter.id).n;
     notify(inviter.id, { kind: 'invite', text: n === 5 ? `مبروك! أصبحت «سفير المحلية» بخمس دعوات. آخرهم ${dn}` : `${dn} سجّل في شمارات من رابط دعوتك` });
   }
-  const token = crypto.randomBytes(24).toString('hex');
-  q(`INSERT INTO sessions VALUES (?,?,?)`).run(token, r.lastInsertRowid, now());
-  res.json({ token, user: pu(r.lastInsertRowid) });
+  res.json({ token: issueSession(r.lastInsertRowid), user: pu(r.lastInsertRowid) });
+}
+
+app.post('/api/register', (req, res) => {
+  if (limited('reg:' + req.ip, 30, HOUR)) return fail(res, 'تسجيلات كثيرة من هذه الشبكة، حاول بعد قليل', 429);
+  if (!req.body?.accept_terms) return fail(res, 'وافق على شروط الاستخدام وسياسة الخصوصية للمتابعة');
+  const b = req.body;
+  const username = String(b.username || '').trim();
+  // إكمال حساب بدأ بـ Google
+  if (b.google_ticket) {
+    const g = Acc.readTicket(b.google_ticket);
+    if (!g) return fail(res, 'انتهت مهلة التسجيل بحساب Google، اضغط زر Google مرة أخرى');
+    if (q(`SELECT 1 FROM users WHERE google_sub=?`).get(g.sub)) return fail(res, 'هذا الحساب مسجّل، ادخل بزر Google');
+    return createAccount(req, res, { username, display_name: b.display_name, state: b.state, locality: b.locality, email: g.email, googleSub: g.sub });
+  }
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!Acc.EMAIL_RE.test(email)) return fail(res, 'اكتب بريداً إلكترونياً صحيحاً، مثل name@gmail.com');
+  const pp = Acc.passwordProblem(b.password, username); if (pp) return fail(res, pp);
+  createAccount(req, res, { username, password: b.password, display_name: b.display_name, state: b.state, locality: b.locality, email });
+});
+
+app.post('/api/auth/google', async (req, res) => {
+  if (limited('g:' + req.ip, 60, 10 * 60e3)) return fail(res, 'محاولات كثيرة، انتظر قليلاً', 429);
+  let g; try { g = await Acc.verifyGoogle(String(req.body?.credential || '')); } catch (e) { return fail(res, e.message); }
+  let u = q(`SELECT * FROM users WHERE google_sub=?`).get(g.sub) || q(`SELECT * FROM users WHERE email=? COLLATE NOCASE`).get(g.email);
+  if (u) {
+    if (u.deleted) return fail(res, 'هذا الحساب محذوف');
+    if (u.banned) return fail(res, 'أوقف مشرف التطبيق هذا الحساب لمخالفته شروط الاستخدام', 403);
+    q(`UPDATE users SET google_sub=?, email=COALESCE(email, ?), is_admin=MAX(is_admin, ?), device_id=COALESCE(?, device_id) WHERE id=?`).run(g.sub, g.email, isDevIdentity(u.username, g.email) ? 1 : 0, deviceOf(req), u.id);
+    return res.json({ token: issueSession(u.id), user: pu(u.id) });
+  }
+  res.json({ needsProfile: true, ticket: Acc.signTicket(g), name: g.name, email: g.email, suggestions: Acc.suggestions(g.name || g.email.split('@')[0], '') });
 });
 
 app.post('/api/login', (req, res) => {
-  const { username, password } = req.body || {};
+  const { password } = req.body || {};
+  const username = String(req.body?.username || '').trim();
   // شبكات الجوال تشارك عنوان الشبكة بين آلاف المستخدمين، فنحسب المحاولات الفاشلة لكل حساب، مع حد عام سخي للعنوان
   const failKey = 'loginfail:' + req.ip + ':' + String(username || '').toLowerCase();
   if ((buckets.get(failKey)?.n || 0) >= 8 && now() < buckets.get(failKey).reset) return fail(res, 'محاولات دخول خاطئة كثيرة لهذا الحساب، انتظر ربع ساعة', 429);
   if (limited('login:' + req.ip, 120, 10 * 60e3)) return fail(res, 'محاولات دخول كثيرة من هذه الشبكة، انتظر قليلاً', 429);
-  const u = q(`SELECT * FROM users WHERE username=?`).get(username || '');
-  if (!u || u.deleted || hash(password || '', u.salt) !== u.pass_hash) { limited(failKey, 8, 15 * 60e3); return fail(res, 'اسم المستخدم أو كلمة المرور غير صحيحة'); }
+  // الدخول باسم المستخدم أو البريد
+  const u = username.includes('@') ? q(`SELECT * FROM users WHERE email=? COLLATE NOCASE`).get(username) : q(`SELECT * FROM users WHERE username=? COLLATE NOCASE`).get(username);
+  if (!u || u.deleted || hash(password || '', u.salt) !== u.pass_hash) { limited(failKey, 8, 15 * 60e3); return fail(res, u?.google_sub && !u.deleted ? 'هذا الحساب مسجّل بحساب Google، اضغط زر «الدخول بحساب Google»' : 'اسم المستخدم أو البريد أو كلمة المرور غير صحيحة'); }
+  if (!u.is_admin && isDevIdentity(u.username, u.email)) q(`UPDATE users SET is_admin=1 WHERE id=?`).run(u.id);
   if (u.banned) return fail(res, 'أوقف مشرف التطبيق هذا الحساب لمخالفته شروط الاستخدام', 403);
   if (deviceOf(req)) q(`UPDATE users SET device_id=? WHERE id=?`).run(deviceOf(req), u.id);
   const token = crypto.randomBytes(24).toString('hex');
@@ -291,7 +338,7 @@ function inviteCode(uid) {
   if (u.invite_code) return u.invite_code;
   const c = newInviteCode(); q(`UPDATE users SET invite_code=? WHERE id=?`).run(c, uid); return c;
 }
-app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), inbox: inboxFor(req.user).length + followupsFor(req.user).length,
+app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), account: (() => { const x = q(`SELECT email, google_sub FROM users WHERE id=?`).get(req.user.id); return { email: x.email, google: !!x.google_sub }; })(), inbox: inboxFor(req.user).length + followupsFor(req.user).length,
   invite: { code: inviteCode(req.user.id), count: q(`SELECT COUNT(*) n FROM users WHERE invited_by=? AND deleted=0`).get(req.user.id).n }, eligibility: eligibility(req.user) }));
 app.get('/api/invite/:code', (req, res) => {
   const u = q(`SELECT id, display_name, state, locality FROM users WHERE invite_code=? AND deleted=0 AND banned=0`).get(String(req.params.code).toLowerCase());
@@ -301,8 +348,10 @@ app.get('/api/invite/:code', (req, res) => {
 app.post('/api/me/password', auth, (req, res) => {
   const { old_password, new_password } = req.body || {};
   const u = q(`SELECT * FROM users WHERE id=?`).get(req.user.id);
-  if (hash(old_password || '', u.salt) !== u.pass_hash) return fail(res, 'كلمة المرور الحالية غير صحيحة');
-  if (!new_password || new_password.length < 6) return fail(res, 'كلمة المرور الجديدة 6 أحرف على الأقل');
+  // من سجّل بحساب Google يضع كلمة مرور أول مرة بلا كلمة سابقة
+  const googleFirstTime = u.google_sub && !old_password;
+  if (!googleFirstTime && hash(old_password || '', u.salt) !== u.pass_hash) return fail(res, 'كلمة المرور الحالية غير صحيحة');
+  const pp = Acc.passwordProblem(new_password, u.username); if (pp) return fail(res, pp);
   const salt = crypto.randomBytes(16).toString('hex');
   q(`UPDATE users SET pass_hash=?, salt=? WHERE id=?`).run(hash(new_password, salt), salt, u.id);
   q(`DELETE FROM sessions WHERE user_id=? AND token<>?`).run(u.id, req.get('x-token'));
@@ -666,7 +715,8 @@ function deciders(r) {
 function canDecide(r, user) {
   if (!DECISION_STAGES.includes(r.status) && !IMPL_STAGES.includes(r.status)) return false;
   const d = deciders(r);
-  return d.includes(user.id) || (!!user.is_admin && d.length === 0);
+  // المطور يملك القرار في أي مرحلة
+  return d.includes(user.id) || !!user.is_admin;
 }
 function resultView(r, user, full = false) {
   const support = q(`SELECT COUNT(*) n FROM result_support WHERE result_id=?`).get(r.id).n;
@@ -1033,6 +1083,35 @@ app.post('/api/laws', auth, (req, res) => {
   postMessage(room, null, 'system', `📜 صدر ${LAW_KIND[level]} رقم ${number} لسنة ${year}: ${t}`);
   res.json(lawView(q(`SELECT * FROM laws WHERE id=?`).get(r.lastInsertRowid), req.user));
 });
+// ---------- أدوات المطور ----------
+app.post('/api/admin/office', auth, adminOnly, (req, res) => {
+  const office = S.OFFICE_MAP[req.body?.office_id]; if (!office) return fail(res, 'منصب غير معروف');
+  const cur = officeHolder(office.id);
+  if (req.body.remove) {
+    if (!cur) return fail(res, 'المنصب شاغر أصلاً');
+    q(`DELETE FROM office_holders WHERE office_id=?`).run(office.id);
+    postMessage(scopeRoom(office), null, 'system', `أعفى مطور التطبيق ${pu(cur).name} من منصب ${office.title}. المنصب شاغر`);
+    notify(cur, { kind: 'office', text: `أُعفيت من منصب ${office.title}` });
+    return res.json({ ok: true });
+  }
+  const u = q(`SELECT id, display_name FROM users WHERE username=? COLLATE NOCASE AND deleted=0`).get(String(req.body.username || '').trim());
+  if (!u) return fail(res, 'لا يوجد عضو بهذا الاسم');
+  q(`DELETE FROM office_holders WHERE user_id=? OR office_id=?`).run(u.id, office.id);
+  q(`INSERT INTO office_holders VALUES (?,?,?,?)`).run(office.id, u.id, now(), now() + TERM_DAYS * DAY);
+  q(`UPDATE elections SET status='closed', winner_id=? WHERE office_id=? AND status='open'`).run(u.id, office.id);
+  postMessage(scopeRoom(office), null, 'system', `عيّن مطور التطبيق ${u.display_name} في منصب ${office.title} لمدة ${TERM_DAYS} يوماً`);
+  notify(u.id, { kind: 'office', text: `عُيّنت ${office.title}` });
+  res.json({ ok: true });
+});
+app.post('/api/admin/results/:id/delete', auth, adminOnly, (req, res) => {
+  const r = q(`SELECT id FROM results WHERE id=?`).get(req.params.id); if (!r) return fail(res, 'غير موجودة', 404);
+  for (const t of ['result_events', 'result_comments', 'result_support']) q(`DELETE FROM ${t} WHERE result_id=?`).run(r.id);
+  q(`UPDATE messages SET deleted=1 WHERE kind='result' AND ref_id=?`).run(r.id);
+  q(`DELETE FROM results WHERE id=?`).run(r.id);
+  res.json({ ok: true });
+});
+app.post('/api/admin/laws/:id/delete', auth, adminOnly, (req, res) => { q(`DELETE FROM laws WHERE id=?`).run(req.params.id); res.json({ ok: true }); });
+
 app.post('/api/laws/:id/repeal', auth, (req, res) => {
   const l = q(`SELECT * FROM laws WHERE id=?`).get(req.params.id); if (!l) return fail(res, 'اللائحة غير موجودة', 404);
   if (l.status !== 'active') return fail(res, 'ملغاة من قبل');
@@ -1236,7 +1315,8 @@ function banUser(uid, ban) {
 // ---------- حذف الحساب (تشترطه المتاجر) ----------
 app.post('/api/me/delete', auth, (req, res) => {
   const u = q(`SELECT * FROM users WHERE id=?`).get(req.user.id);
-  if (hash(req.body?.password || '', u.salt) !== u.pass_hash) return fail(res, 'كلمة المرور غير صحيحة');
+  const confirmed = u.google_sub ? (req.body?.password ? hash(req.body.password, u.salt) === u.pass_hash : String(req.body?.confirm || '').toLowerCase() === u.username.toLowerCase()) : hash(req.body?.password || '', u.salt) === u.pass_hash;
+  if (!confirmed) return fail(res, u.google_sub ? 'اكتب اسم المستخدم للتأكيد' : 'كلمة المرور غير صحيحة');
   const uid = u.id;
   const off = userOffice(uid);
   if (off) { q(`DELETE FROM office_holders WHERE user_id=?`).run(uid); postMessage(scopeRoom(off), null, 'system', `أصبح منصب ${off.title} شاغراً. باب الترشح مفتوح`); }

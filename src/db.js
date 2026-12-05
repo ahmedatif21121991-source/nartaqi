@@ -74,6 +74,8 @@ for (const sql of [
   `ALTER TABLE users ADD COLUMN invited_by INTEGER`,
   `ALTER TABLE users ADD COLUMN device_id TEXT`,
   `ALTER TABLE votes ADD COLUMN device_id TEXT`,
+  `ALTER TABLE users ADD COLUMN email TEXT`,
+  `ALTER TABLE users ADD COLUMN google_sub TEXT`,
 ]) { try { db.exec(sql); } catch (e) { /* العمود موجود */ } }
 db.exec(`
 CREATE TABLE IF NOT EXISTS reports (
@@ -101,5 +103,7 @@ CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER
 db.exec(`CREATE TABLE IF NOT EXISTS room_reads (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room_id, user_id));`);
 
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_invite ON users(invite_code)`);
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_email ON users(email COLLATE NOCASE)`);
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_gsub ON users(google_sub)`);
 const q = (sql) => db.prepare(sql);
 module.exports = { db, q, DATA_DIR };

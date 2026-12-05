@@ -10,6 +10,7 @@
   const initials = (n) => (n || '؟').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('');
   const av = (u, cls = '') => u ? `<span class="av ${cls}" style="background:${COLORS[u.id % COLORS.length]}">${esc(initials(u.name))}${u.online ? '<span class="on"></span>' : ''}</span>` : '<span class="av">؟</span>';
   const stamp = (o) => o ? `<span class="stamp ${o.level}">${esc(o.title)}</span>` : '';
+  const devBadge = (u) => u?.isAdmin ? '<span class="stamp dev">مطوّر التطبيق</span>' : '';
   const ICON = {
     rooms: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M17 9h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1v3l-4-3h-3"/></svg>',
     live: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -54,9 +55,44 @@
   const post = (p, b = {}) => api(p, { method: 'POST', body: b });
 
   // ======================= الدخول والتسجيل =======================
+  // كلمات سودانية لاقتراح كلمة مرور قوية سهلة الحفظ
+  const PW_WORDS = ['Nile', 'Karkade', 'Tabaldi', 'Gum', 'Sennar', 'Kassala', 'Mango', 'Baobab', 'Jebel', 'Gezira', 'Marra', 'Atbara', 'Doum', 'Aradeib', 'Sorghum', 'Camel'];
+  const suggestPassword = () => { const r = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n; let a = PW_WORDS[r(PW_WORDS.length)], b; do b = PW_WORDS[r(PW_WORDS.length)]; while (b === a); return `${a}-${b}-${1000 + r(9000)}`; };
+  function pwScore(pw, user) {
+    const rules = [[pw.length >= 8, '8 أحرف على الأقل'], [/[A-Za-z؀-ۿ]/.test(pw) && /\d/.test(pw), 'حروف وأرقام معاً'], [!user || !pw.toLowerCase().includes(user.toLowerCase()), 'لا تحتوي اسم المستخدم']];
+    let score = 0; if (pw.length >= 8) score++; if (pw.length >= 12) score++; if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++; if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score++;
+    if (!rules.every(r => r[0])) score = Math.min(score, 1);
+    return { rules, score, label: ['ضعيفة', 'ضعيفة', 'مقبولة', 'جيدة', 'قوية'][score] };
+  }
+  function loadGoogleScript() {
+    return new Promise((ok, no) => { if (window.google?.accounts?.id) return ok(); const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); });
+  }
+  async function mountGoogle(el) {
+    if (!el || !App.meta.googleClientId) return;
+    try {
+      await loadGoogleScript();
+      google.accounts.id.initialize({ client_id: App.meta.googleClientId, callback: onGoogle, ux_mode: 'popup', locale: 'ar' });
+      google.accounts.id.renderButton(el, { theme: 'outline', size: 'large', shape: 'pill', text: 'continue_with', locale: 'ar', width: Math.min(360, el.clientWidth || 320) });
+    } catch { el.innerHTML = '<p class="small muted">تعذّر تحميل زر Google. تأكد من الاتصال أو سجّل بالبريد.</p>'; }
+  }
+  async function onGoogle(resp) {
+    try {
+      const r = await post('/api/auth/google', { credential: resp.credential });
+      if (r.token) return finishAuth(r);
+      App.googleSignup = r; renderAuth('google');
+    } catch (e) { const el = $('#authErr'); if (el) el.textContent = e.message; else App.toast(e.message); }
+  }
+  function finishAuth(r) {
+    store.set('token', r.token); App.me = r.user; App.invite = null; App.googleSignup = null; store.set('ref', null);
+    if (location.pathname !== '/') history.replaceState(null, '', '/');
+    start();
+  }
   function renderAuth(mode = App.invite ? 'register' : 'login') {
     const states = App.meta.states;
     const inv = App.invite;
+    const g = mode === 'google' ? App.googleSignup : null;
+    const reg = mode === 'register' || mode === 'google';
+    const hasGoogle = !!App.meta.googleClientId;
     $('#app').innerHTML = `
     <div class="auth">
       <div class="auth-hero">
@@ -65,41 +101,88 @@
         <div class="ladder"><span>مواطن</span><span>معتمد</span><span>والي</span><span>وزير</span><span class="g">رئيس الدولة</span></div>
         <svg class="river" viewBox="0 0 400 70" preserveAspectRatio="none"><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34 V70 H0Z" fill="#F2F4EF"/><path d="M0 40 C80 10 140 70 220 38 S340 18 400 34" stroke="#C8891E" stroke-width="3" fill="none"/></svg>
       </div>
-      <form class="auth-form" id="authForm" novalidate>
+      <form class="auth-form" id="authForm" novalidate autocomplete="on">
+        ${g ? `<div class="ktips" style="margin-bottom:14px"><b>أكمل حسابك</b>دخلت بحساب Google: ${esc(g.email)}. اختر اسم مستخدم ومحليتك.</div>` : `
         <div class="seg-ctl" role="group">
           <button type="button" data-mode="login" aria-pressed="${mode === 'login'}">دخول</button>
           <button type="button" data-mode="register" aria-pressed="${mode === 'register'}">حساب جديد</button>
         </div>
-        ${mode === 'register' && inv ? `<div class="ktips" style="margin-bottom:14px"><b>${esc(inv.name)} دعاك إلى شمارات</b>اخترنا لك محلية ${esc(inv.localityName)}، ولاية ${esc(inv.stateName)}. غيّرها إن كنت من محلية أخرى.</div>` : ''}
-        ${mode === 'register' ? `
-        <label class="field"><span>اسمك كما يظهر للأعضاء</span><input type="text" name="display_name" autocomplete="name" required maxlength="40" placeholder="مثال: أحمد عاطف"></label>` : ''}
-        <label class="field"><span>اسم المستخدم</span><input type="text" name="username" autocomplete="username" required dir="ltr" placeholder="ahmed_atif"></label>
-        <label class="field"><span>كلمة المرور</span><input type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required dir="ltr"></label>
-        ${mode === 'register' ? `
+        ${hasGoogle ? `<div id="gbtn" class="gbtn"></div><div class="or"><span>أو ${mode === 'login' ? 'بالبريد أو اسم المستخدم' : 'بالبريد الإلكتروني'}</span></div>` : ''}`}
+        ${reg && inv ? `<div class="ktips" style="margin-bottom:14px"><b>${esc(inv.name)} دعاك إلى شمارات</b>اخترنا لك محلية ${esc(inv.localityName)}، ولاية ${esc(inv.stateName)}. غيّرها إن كنت من محلية أخرى.</div>` : ''}
+        ${reg ? `
+        <label class="field"><span>اسمك كما يظهر للأعضاء (بالعربي)</span><input type="text" name="display_name" autocomplete="name" required maxlength="40" placeholder="مثال: أحمد عاطف" value="${esc(g?.name || '')}"></label>` : ''}
+        ${mode === 'register' ? `<label class="field"><span>البريد الإلكتروني</span><input type="email" name="email" autocomplete="email" required dir="ltr" placeholder="name@gmail.com" inputmode="email"></label>` : ''}
+        ${mode === 'login' ? `<label class="field"><span>اسم المستخدم أو البريد</span><input type="text" name="username" autocomplete="username" required dir="ltr" autocapitalize="none" spellcheck="false"></label>` : `
+        <label class="field"><span>اسم المستخدم — بالإنجليزي، تدخل به التطبيق</span><input type="text" name="username" autocomplete="username" required dir="ltr" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="ahmed_atif">
+          <span class="hint" id="unHint">حروف إنجليزية صغيرة وأرقام و _ — يبدأ بحرف</span><span class="sugg" id="unSugg"></span></label>`}
+        ${mode === 'google' ? '' : `<label class="field"><span>كلمة المرور</span><span class="pw-wrap"><input type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required dir="ltr"><button type="button" class="pw-eye" aria-label="إظهار كلمة المرور">👁</button></span>
+          ${mode === 'register' ? `<span class="pw-meter" id="pwMeter"><i></i></span><span class="pw-rules" id="pwRules"></span><button type="button" class="btn sm quiet" id="pwGen" style="margin-top:6px">اقترح كلمة مرور قوية</button>` : ''}</label>`}
+        ${reg ? `
         <label class="field"><span>ولايتك</span><select name="state" required><option value="">اختر الولاية</option>${states.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>محليتك — تصوّت فيها وتترشح لمنصب معتمدها</span><select name="locality" required disabled><option value="">اختر الولاية أولاً</option></select></label>` : ''}
-        ${mode === 'register' ? `<label class="check"><input type="checkbox" name="accept_terms" value="1" required> <span>أوافق على <a href="/terms" target="_blank">شروط الاستخدام</a> و<a href="/privacy" target="_blank">سياسة الخصوصية</a>، وعمري 18 عاماً أو أكثر</span></label>` : ''}
+        <label class="field"><span>محليتك — تصوّت فيها وتترشح لمنصب معتمدها</span><select name="locality" required disabled><option value="">اختر الولاية أولاً</option></select></label>
+        <label class="check"><input type="checkbox" name="accept_terms" value="1" required> <span>أوافق على <a href="/terms" target="_blank">شروط الاستخدام</a> و<a href="/privacy" target="_blank">سياسة الخصوصية</a>، وعمري 18 عاماً أو أكثر</span></label>` : ''}
         <p class="err" id="authErr"></p>
         <button class="btn block gum" type="submit">${mode === 'login' ? 'ادخل التطبيق' : 'أنشئ حسابي وادخل كمواطن'}</button>
+        ${g ? '<button type="button" class="btn block ghost" id="gCancel" style="margin-top:8px">رجوع</button>' : ''}
+        ${!isStandalone() && /android/i.test(navigator.userAgent) ? `<a class="btn block quiet" style="margin-top:14px;text-decoration:none" href="${esc(App.meta.apk)}">📱 حمّل تطبيق أندرويد</a>` : ''}
       </form>
     </div>`;
-    $('#authForm').querySelectorAll('[data-mode]').forEach(b => b.onclick = () => renderAuth(b.dataset.mode));
+    const f = $('#authForm');
+    f.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => renderAuth(b.dataset.mode));
+    $('#gCancel') && ($('#gCancel').onclick = () => { App.googleSignup = null; renderAuth('register'); });
+    mountGoogle($('#gbtn'));
     const stSel = $('select[name=state]');
     if (stSel) stSel.onchange = () => {
-      const s = states.find(x => x.id === stSel.value); const ls = $('select[name=locality]');
-      ls.disabled = !s; ls.innerHTML = s ? `<option value="">اختر المحلية</option>` + s.localities.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('') : '<option value="">اختر الولاية أولاً</option>';
+      const st = states.find(x => x.id === stSel.value); const ls = $('select[name=locality]');
+      ls.disabled = !st; ls.innerHTML = st ? `<option value="">اختر المحلية</option>` + st.localities.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('') : '<option value="">اختر الولاية أولاً</option>';
     };
     if (stSel && inv) { stSel.value = inv.state; stSel.onchange(); $('select[name=locality]').value = inv.locality; }
-    $('#authForm').onsubmit = async (e) => {
+    // إظهار كلمة المرور
+    f.querySelector('.pw-eye') && (f.querySelector('.pw-eye').onclick = () => { const i = f.password; i.type = i.type === 'password' ? 'text' : 'password'; });
+    // اسم المستخدم: تصحيح فوري + فحص التوفر + اقتراحات
+    if (reg) {
+      const un = f.username, hint = $('#unHint'), sugg = $('#unSugg');
+      let t, lastQ = '';
+      const check = async () => {
+        const qs = new URLSearchParams({ u: un.value, name: f.display_name.value }); if (qs.toString() === lastQ) return; lastQ = qs.toString();
+        try {
+          const r = await api('/api/username-check?' + qs);
+          hint.textContent = !un.value ? 'حروف إنجليزية صغيرة وأرقام و _ — يبدأ بحرف' : r.ok ? '✓ الاسم متاح' : r.message || '';
+          hint.className = 'hint ' + (!un.value ? '' : r.ok ? 'ok' : 'bad');
+          sugg.innerHTML = r.ok ? '' : (r.suggestions || []).map(x => `<button type="button" class="chip" data-un="${esc(x)}" dir="ltr">${esc(x)}</button>`).join('');
+        } catch {}
+      };
+      un.oninput = () => {
+        const v = un.value, cleaned = v.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_.؀-ۿ]/g, '');
+        if (cleaned !== v) un.value = cleaned;
+        clearTimeout(t); t = setTimeout(check, 350);
+      };
+      f.display_name.addEventListener('input', () => { clearTimeout(t); t = setTimeout(check, 500); });
+      sugg.onclick = (e) => { const b = e.target.closest('[data-un]'); if (b) { un.value = b.dataset.un; check(); if (f.password) f.password.oninput?.(); } };
+      if (g) { sugg.innerHTML = (g.suggestions || []).map(x => `<button type="button" class="chip" data-un="${esc(x)}" dir="ltr">${esc(x)}</button>`).join(''); hint.textContent = 'اختر أحد الاقتراحات أو اكتب اسماً'; }
+      else check();
+    }
+    // كلمة المرور: مقياس القوة والقواعد واقتراح كلمة قوية
+    if (mode === 'register') {
+      const pw = f.password;
+      pw.oninput = () => {
+        const sc = pwScore(pw.value, f.username.value);
+        $('#pwMeter').className = 'pw-meter s' + sc.score; $('#pwMeter').dataset.label = pw.value ? sc.label : '';
+        $('#pwRules').innerHTML = sc.rules.map(([ok, t]) => `<span class="${ok ? 'ok' : ''}">${ok ? '✓' : '○'} ${t}</span>`).join('');
+      };
+      pw.oninput();
+      $('#pwGen').onclick = async () => {
+        pw.value = suggestPassword(); pw.type = 'text'; pw.oninput();
+        try { await navigator.clipboard.writeText(pw.value); App.toast('اقترحنا كلمة مرور ونسخناها. احفظها في مكان آمن'); } catch { App.toast('احفظ كلمة المرور هذه في مكان آمن'); }
+      };
+    }
+    f.onsubmit = async (e) => {
       e.preventDefault();
-      const fd = Object.fromEntries(new FormData(e.target));
-      if (mode === 'register' && inv) fd.ref = inv.code;
-      try {
-        const r = await post(mode === 'login' ? '/api/login' : '/api/register', fd);
-        store.set('token', r.token); App.me = r.user; App.invite = null; store.set('ref', null);
-        if (location.pathname !== '/') history.replaceState(null, '', '/');
-        start();
-      } catch (err) { $('#authErr').textContent = err.message; }
+      const fd = Object.fromEntries(new FormData(f));
+      if (reg && inv) fd.ref = inv.code;
+      if (g) fd.google_ticket = g.ticket;
+      try { finishAuth(await post(mode === 'login' ? '/api/login' : '/api/register', fd)); }
+      catch (err) { $('#authErr').textContent = err.message; }
     };
   }
 
@@ -127,7 +210,7 @@
   }
   function renderWho() {
     const m = App.me;
-    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.office ? stamp(m.office) : `<span>مواطن، ${esc(m.localityName)}</span>`}`;
+    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.office ? stamp(m.office) : m.isAdmin ? devBadge(m) : `<span>مواطن، ${esc(m.localityName)}</span>`}`;
     const d = $('#bellDot'); d.textContent = App.inbox; d.classList.toggle('hidden', !App.inbox);
   }
   App.unread = { total: 0, rooms: {} };
@@ -180,7 +263,7 @@
         ${r.liveCall ? '<span class="live-pill">مباشر</span>' : ''}
       </button>`;
     page(`
-      ${installBannerHtml()}${pushCardHtml()}
+      ${!isStandalone() && /android/i.test(navigator.userAgent) && !store.get('apkDismissed') ? `<div class="install" id="apkCard">📱<div style="flex:1"><b>حمّل تطبيق شمارات لأندرويد</b><div class="small">ملف APK يُثبّت على جوالك مثل أي تطبيق</div></div><a class="btn sm gum" href="${esc(App.meta.apk)}" style="text-decoration:none">حمّل</a><button class="icon-btn" aria-label="إخفاء" style="color:#fff" onclick="localStorage.setItem('apkDismissed','1');this.parentElement.remove()">✕</button></div>` : installBannerHtml()}${pushCardHtml()}
       <button class="ranks-card" onclick="location.hash='#/ranks'"><span class="rc-icon">🏆</span><span style="flex:1"><b>ترتيب الأسبوع وخريطة السودان</b><span class="small" style="display:block">أي محلية أنشط؟ وأي ولاية أعلى في التنمية؟</span></span>${ICON.chev}</button>
       <div class="section-title"><h2>ساحاتك</h2><button class="btn sm quiet" id="browseBtn">ساحات الولايات الأخرى</button></div>
       ${d.squares.slice().reverse().map(sq).join('')}
@@ -410,7 +493,7 @@
     const canDel = mine || App.room?.canModerate;
     if (!mine && m.user && (App.blocks || []).includes(m.user.id)) return `<div class="msg-system" data-id="${m.id}">رسالة من عضو حظرته</div>`;
     return `<div class="msg ${mine ? 'me' : ''}" data-id="${m.id}">
-      ${!mine ? `<div class="who-line"><b>${esc(m.user?.name || '')}</b>${stamp(m.user?.office)}${m.user && !m.user.office && App.room?.kind !== 'locality' ? `<span>${esc(m.user.localityName || '')}</span>` : ''}</div>` : ''}
+      ${!mine ? `<div class="who-line"><b>${esc(m.user?.name || '')}</b>${devBadge(m.user)}${stamp(m.user?.office)}${m.user && !m.user.office && App.room?.kind !== 'locality' ? `<span>${esc(m.user.localityName || '')}</span>` : ''}</div>` : ''}
       <div class="bubble">${m.deleted ? '<span class="deleted">حُذفت هذه الرسالة</span>' : m.kind === 'voice' ? voiceHtml(m) : esc(m.body)}<span class="time">${fmtTime(m.at)}</span></div>
       ${!m.deleted ? `<div class="msg-actions">${App.room?.canModerate && App.room.kind !== 'dm' ? `<button data-pin="${m.id}">تثبيت</button>` : ''}${canDel ? `<button data-del="${m.id}">حذف</button>` : ''}${!mine ? `<button data-report="${m.id}">إبلاغ</button>` : ''}</div>` : ''}
     </div>`;
@@ -658,6 +741,7 @@
         ${r.sourceRoom ? `<button class="btn quiet" id="srcBtn">افتح النقاش الأصلي</button>` : ''}
         <button class="btn quiet" id="kRes">${ICON.bus} اسأل الكمساري</button>
         ${r.author.id !== App.me.id ? '<button class="btn sm ghost" id="repRes" style="align-self:center">إبلاغ</button>' : ''}
+        ${App.me.isAdmin ? '<button class="btn sm red" id="devDelRes" style="align-self:center">حذف (المطور)</button>' : ''}
       </div>
       ${r.canDecide ? `<div class="decide"><h3>${implStage ? 'متابعة التنفيذ بيدك' : 'القرار بيدك'}</h3>
         <p class="small" style="margin:0 0 10px;color:#B9C7CE">${implStage ? 'اكتب للمواطنين ما تم على أرض الواقع: الميزانية، المقاول، نسبة الإنجاز. كل تحديث يظهر في مسار النتيجة.' : r.status === 'at_wali' ? 'إن استطاعت الولاية تنفيذها اعتمدها. وإن احتاجت تمويلاً أو قراراً قومياً ارفعها للمركز.' : r.status === 'at_mutamad' ? 'ارفعها للوالي إن كانت مفيدة للمحلية، أو ارفضها مع ذكر السبب.' : 'المركز يساعد الولاية حين تعجز عن التنفيذ وحدها.'}</p>
@@ -675,6 +759,7 @@
     $('#srcBtn') && ($('#srcBtn').onclick = () => go('room', r.sourceRoom));
     $('#kRes').onclick = () => { App.kPrefill = `أين وصلت النتيجة رقم ${r.id}`; go('kumsari'); };
     $('#repRes') && ($('#repRes').onclick = () => reportModal('result', r.id));
+    $('#devDelRes') && ($('#devDelRes').onclick = async () => { if (!confirm('حذف النتيجة نهائياً مع تعليقاتها؟')) return; await post(`/api/admin/results/${r.id}/delete`); go('results'); });
     main().querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
       try { await post(`/api/results/${id}/decide`, { action: b.dataset.dec, note: $('#decNote').value, cost: $('#decCost')?.value }); refreshMe(); viewResult(id); }
       catch (e) { App.toast(e.message); }
@@ -691,10 +776,21 @@
       ${h.openElection ? `<div class="small" style="color:#8A5B0D">انتخاب مفتوح، ${left(h.openElection.closesAt)}</div>` : ''}</div>
       ${u && u.id !== App.me.id ? `<button class="icon-btn" data-call="${u.id}" aria-label="اتصل">${ICON.phone}</button><button class="icon-btn" data-dm="${u.id}" aria-label="راسل">${ICON.msg}</button>` : ''}
       ${!u || h.openElection ? `<button class="btn sm ${h.openElection ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب' : 'ترشح'}</button>` : ''}
+      ${App.me.isAdmin ? `<button class="icon-btn" data-dev-office="${h.office.id}" data-title="${esc(h.office.title)}" data-holder="${u ? esc(u.name) : ''}" aria-label="صلاحيات المطور على المنصب">⚙</button>` : ''}
     </div>`;
+  }
+  function devOffice(officeId, holderName, title) {
+    modal('صلاحية المطور: ' + (title || 'المنصب'), `
+      <p class="muted small" style="margin-top:0">التعيين المباشر يتجاوز الانتخاب، ويُعلن في الساحة. استعمله لتأسيس الحكومة في البداية.</p>
+      ${holderName ? `<div class="list" style="margin-bottom:12px"><div class="row"><span class="grow"><span class="sub">يشغله الآن</span><span class="title">${esc(holderName)}</span></span><button class="btn sm red" id="devRemove">أعفِه</button></div></div>` : ''}
+      <form id="devF"><label class="field"><span>عيّن عضواً باسم المستخدم</span><input type="text" name="username" dir="ltr" required placeholder="username"></label><button class="btn block gum">عيّن</button></form>`, (root) => {
+      $('#devF', root).onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/office', { office_id: officeId, username: e.target.username.value }); closeModal(); App.toast('تم التعيين'); route(); } catch (err) { App.toast(err.message); } };
+      $('#devRemove', root) && ($('#devRemove', root).onclick = async () => { try { await post('/api/admin/office', { office_id: officeId, remove: true }); closeModal(); App.toast('أُعفي من المنصب'); route(); } catch (err) { App.toast(err.message); } });
+    });
   }
   function bindPeople(root, users = {}) {
     root.addEventListener('click', async (e) => {
+      const dv = e.target.closest('[data-dev-office]'); if (dv) return devOffice(dv.dataset.devOffice, dv.dataset.holder, dv.dataset.title);
       const c = e.target.closest('[data-call]'); if (c) { const u = users[c.dataset.call] || (await api('/api/players')).find(x => x.id == c.dataset.call); if (u) requestCall(u); return; }
       const d = e.target.closest('[data-dm]'); if (d) { try { const r = await post('/api/dm', { user_id: Number(d.dataset.dm) }); go('room', r.id); } catch (err) { App.toast(err.message); } return; }
       const r = e.target.closest('[data-run]'); if (r) { const h = App.seats?.[r.dataset.run]; if (h?.openElection) go('elections', r.dataset.run); else nominateModal(r.dataset.run, h?.office.title); }
@@ -709,7 +805,7 @@
     const [pres, pm, ...ministers] = g.nation;
     const head = (h) => `<div class="head-seat two"><span class="office">${esc(h.office.title)}</span><span class="holder">${h.holder ? esc(h.holder.name) : 'شاغر'}</span>
       ${h.holder ? `<span class="small" style="color:#B9C7CE">منذ ${fmtDate(h.since)}، تنتهي الولاية ${fmtDate(h.termEnd)}</span>` : ''}
-      <span style="display:flex;gap:6px;margin-top:4px">${h.holder && h.holder.id !== App.me.id ? `<button class="btn sm gum" data-call="${h.holder.id}">اتصل</button>` : ''}${!h.holder || h.openElection ? `<button class="btn sm ${h.holder ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب، ' + left(h.openElection.closesAt) : 'ترشح'}</button>` : ''}</span></div>`;
+      <span style="display:flex;gap:6px;margin-top:4px">${h.holder && h.holder.id !== App.me.id ? `<button class="btn sm gum" data-call="${h.holder.id}">اتصل</button>` : ''}${!h.holder || h.openElection ? `<button class="btn sm ${h.holder ? 'quiet' : 'gum'}" data-run="${h.office.id}">${h.openElection ? 'الانتخاب، ' + left(h.openElection.closesAt) : 'ترشح'}</button>` : ''}${App.me.isAdmin ? `<button class="btn sm quiet" data-dev-office="${h.office.id}" data-title="${esc(h.office.title)}" data-holder="${h.holder ? esc(h.holder.name) : ''}">⚙ تعيين</button>` : ''}</span></div>`;
     page(`
       <div class="section-title"><h2>الحكومة الاتحادية — الخرطوم</h2><button class="btn sm gum" id="elBtn">الانتخابات</button></div>
       <p class="muted small" style="margin-top:-4px">كل المناصب بالانتخاب. الوالي ينتخبه مواطنو ولايته، والمعتمد ينتخبه مواطنو محليته، والحكومة الاتحادية ينتخبها كل الأعضاء. مدة المنصب ${App.meta.termDays} يوماً.</p>
@@ -795,7 +891,9 @@
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn quiet" id="lawK">${ICON.bus} اسأل الكمساري عن لوائح ${l.level === 'nation' ? 'السودان' : esc(l.scopeName.split('،').pop().trim())}</button>
         ${l.canRepeal ? '<button class="btn red" id="lawRepeal">ألغِ هذه اللائحة</button>' : ''}
+        ${App.me.isAdmin ? '<button class="btn ghost" id="lawDel">حذف (المطور)</button>' : ''}
       </div>`);
+    $('#lawDel') && ($('#lawDel').onclick = async () => { if (!confirm('حذف اللائحة نهائياً؟')) return; await post(`/api/admin/laws/${l.id}/delete`); history.back(); });
     $('#lawK').onclick = () => { App.kPrefill = l.level === 'nation' ? 'القوانين القومية' : `لوائح ${l.scopeName.split('،').pop().trim()}`; go('kumsari'); };
     $('#lawRepeal') && ($('#lawRepeal').onclick = () => modal('إلغاء اللائحة', `<label class="field"><span>سبب الإلغاء</span><input type="text" id="rpNote" maxlength="300"></label><button class="btn block red" id="rpGo">ألغِها</button>`, (root) => {
       $('#rpGo', root).onclick = async () => { try { await post(`/api/laws/${l.id}/repeal`, { note: $('#rpNote').value }); closeModal(); App.views.law(l.id); } catch (e) { App.toast(e.message); } };
@@ -973,8 +1071,10 @@
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn quiet" onclick="location.hash='#/results/mine'">نتائجي</button>${!isStandalone() && App.installEvt ? '<button class="btn gum" id="installBtn">ثبّت التطبيق على جوالك</button>' : ''}<button class="btn ghost" id="logout">تسجيل الخروج</button></div>
       <div class="section-title"><h3>تغيير كلمة المرور</h3></div>
       <form id="pwForm" class="list" style="padding:14px">
-        <label class="field"><span>كلمة المرور الحالية</span><input type="password" name="old_password" autocomplete="current-password" required dir="ltr"></label>
-        <label class="field"><span>كلمة المرور الجديدة</span><input type="password" name="new_password" autocomplete="new-password" required dir="ltr" minlength="6"></label>
+        ${App.account?.email ? `<p class="small muted" style="margin-top:0">بريدك: <span dir="ltr">${esc(App.account.email)}</span>${App.account.google ? '، مربوط بحساب Google' : ''}. تدخل باسم المستخدم أو البريد.</p>` : ''}
+        <label class="field"><span>كلمة المرور الحالية${App.account?.google ? ' (اتركها فارغة إن لم تضع كلمة مرور من قبل)' : ''}</span><input type="password" name="old_password" autocomplete="current-password" ${App.account?.google ? '' : 'required'} dir="ltr"></label>
+        <label class="field"><span>كلمة المرور الجديدة</span><input type="password" name="new_password" autocomplete="new-password" required dir="ltr" minlength="8"></label>
+        <p class="small muted" style="margin:-6px 0 10px">8 أحرف على الأقل، فيها حروف وأرقام، ولا تحتوي اسم المستخدم.</p>
         <p class="err" id="pwErr"></p><button class="btn">غيّر كلمة المرور</button>
       </form>
       <div class="section-title"><h3>الإشعارات والخصوصية</h3></div>
@@ -991,9 +1091,9 @@
     $('#invCopy') && ($('#invCopy').onclick = async () => { try { await navigator.clipboard.writeText(location.origin + '/join/' + App.inviteInfo.code); App.toast('نُسخ رابط الدعوة'); } catch { App.toast('انسخ الرابط يدوياً'); } });
     $('#pushBtn') && ($('#pushBtn').onclick = async () => { await enablePush(); viewMe(); });
     $('#delAcc').onclick = () => modal('حذف الحساب', `<p>يُحذف اسمك ورسائلك وتعليقاتك ورسائلك الصوتية، وتُخلى مناصبك وترشحاتك. النتائج التي وصلت لصاحب القرار تبقى بدون اسمك. لا يمكن التراجع.</p>
-      <label class="field"><span>اكتب كلمة المرور للتأكيد</span><input type="password" id="delPw" dir="ltr"></label><p class="err" id="delErr"></p>
+      <label class="field"><span>${App.account?.google ? 'اكتب اسم المستخدم للتأكيد' : 'اكتب كلمة المرور للتأكيد'}</span><input type="${App.account?.google ? 'text' : 'password'}" id="delPw" dir="ltr"></label><p class="err" id="delErr"></p>
       <button class="btn block red" id="delGo">احذف حسابي نهائياً</button>`, (root) => {
-      $('#delGo', root).onclick = async () => { try { await post('/api/me/delete', { password: $('#delPw').value }); store.set('token', null); location.hash = ''; location.reload(); } catch (e) { $('#delErr').textContent = e.message; } };
+      $('#delGo', root).onclick = async () => { try { await post('/api/me/delete', App.account?.google ? { confirm: $('#delPw').value } : { password: $('#delPw').value }); store.set('token', null); location.hash = ''; location.reload(); } catch (e) { $('#delErr').textContent = e.message; } };
     });
     $('#pwForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/me/password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#pwErr').textContent = ''; App.toast('تغيّرت كلمة المرور'); } catch (err) { $('#pwErr').textContent = err.message; } };
     $('#installBtn') && ($('#installBtn').onclick = async () => { App.installEvt.prompt(); await App.installEvt.userChoice; App.installEvt = null; viewMe(); });
@@ -1069,7 +1169,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
   // ======================= الاتصال الحي =======================
-  async function refreshMe() { const r = await api('/api/me'); App.me = r.user; App.inbox = r.inbox; App.inviteInfo = r.invite; App.elig = r.eligibility; renderWho(); }
+  async function refreshMe() { const r = await api('/api/me'); App.me = r.user; App.inbox = r.inbox; App.inviteInfo = r.invite; App.elig = r.eligibility; App.account = r.account; renderWho(); }
   // وضع توفير البيانات: لا خطوط من الشبكة، ولا تحميل مسبق للصوت
   function applySaver() {
     const on = !!store.get('saver');
