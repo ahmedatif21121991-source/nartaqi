@@ -377,9 +377,9 @@ app.get('/api/admin/stats', auth, adminOnly, (req, res) => {
 });
 app.post('/api/admin/reset-password', auth, adminOnly, (req, res) => {
   const { username, new_password } = req.body || {};
-  const u = q(`SELECT id FROM users WHERE username=?`).get(String(username || '').trim());
+  const u = q(`SELECT id, username FROM users WHERE username=? COLLATE NOCASE`).get(String(username || '').trim());
   if (!u) return fail(res, 'لا يوجد عضو بهذا الاسم');
-  if (!new_password || new_password.length < 6) return fail(res, 'كلمة المرور الجديدة 6 أحرف على الأقل');
+  const pp = Acc.passwordProblem(new_password, u.username); if (pp) return fail(res, pp);
   const salt = crypto.randomBytes(16).toString('hex');
   q(`UPDATE users SET pass_hash=?, salt=? WHERE id=?`).run(hash(new_password, salt), salt, u.id);
   q(`DELETE FROM sessions WHERE user_id=?`).run(u.id);
