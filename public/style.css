@@ -339,3 +339,21 @@ nav.tabs .tab-count { position: absolute; top: 6px; inset-inline-start: calc(50%
 .msg.pending .bubble { opacity: .7; }
 /* وضع توفير البيانات: خطوط الجهاز */
 html.saver { --kufi: system-ui, sans-serif; --body: system-ui, sans-serif; }
+
+/* مشغّل الرسائل الصوتية */
+.vn { display: flex; align-items: center; gap: 8px; min-width: 210px; max-width: 260px; padding: 2px 0; }
+.vn-play { width: 36px; height: 36px; border-radius: 50%; border: 0; display: grid; place-items: center; flex: none; background: var(--nile); color: #fff; }
+.msg.me .vn-play { background: #fff; color: var(--nile); }
+.vn-track { flex: 1; height: 6px; border-radius: 3px; background: var(--line); position: relative; cursor: pointer; overflow: hidden; }
+.msg.me .vn-track { background: rgba(255,255,255,.35); }
+.vn-track i { position: absolute; inset-block: 0; inset-inline-start: 0; width: 0; background: var(--gum); border-radius: 3px; }
+.vn-time { font-size: 12px; min-width: 32px; font-variant-numeric: tabular-nums; }
+.vn-speed { border: 0; border-radius: 10px; padding: 2px 7px; font-size: 12px; font-weight: 600; background: var(--nile-soft); color: var(--nile); }
+.msg.me .vn-speed { background: rgba(255,255,255,.2); color: #fff; }
+.vn.playing .vn-play { box-shadow: 0 0 0 3px var(--gum-soft); }
+/* المحادثة العلنية */
+.pubbar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--nile-soft); color: var(--nile); font-size: 14px; border-bottom: 1px solid #BFDCD7; flex-wrap: wrap; }
+.pubbar.on { background: var(--nile); color: #fff; }
+.pubbar.on .btn.ghost { color: #fff; border-color: #fff; }
+.list .row .faces .av { width: 32px; height: 32px; font-size: 12px; border: 2px solid #fff; margin-inline-start: -10px; }
+.list .row .faces .av:first-child { margin-inline-start: 0; }

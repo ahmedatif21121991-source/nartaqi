@@ -103,16 +103,27 @@ function roomModerators(room) {
 function isModerator(room, user) { return !!user.is_admin || roomModerators(room).includes(user.id); }
 const getRoom = q(`SELECT * FROM rooms WHERE id=?`);
 const isMember = q(`SELECT 1 FROM room_members WHERE room_id=? AND user_id=?`);
+// المحادثة الخاصة تصبح علنية فقط إذا وافق طرفاها، فيقرؤها ويسمعها كل الأعضاء
+const dmConsents = (roomId) => q(`SELECT user_id FROM dm_public WHERE room_id=?`).all(roomId).map(r => r.user_id);
+const isPublicDm = (room) => room.kind === 'dm' && dmConsents(room.id).length >= 2;
 function canAccessRoom(room, user) {
   if (!room) return false;
   if (['nation', 'state', 'locality'].includes(room.kind)) return true;
   if (room.kind === 'group' && room.is_open) return true;
-  return !!isMember.get(room.id, user.id);
+  if (isMember.get(room.id, user.id)) return true;
+  return isPublicDm(room);
 }
 function roomView(room, user) {
   const members = q(`SELECT user_id FROM room_members WHERE room_id=?`).all(room.id).map(r => r.user_id);
   let name = room.name;
-  if (room.kind === 'dm') { const other = members.find(m => m !== user.id); name = pu(other)?.name || 'محادثة'; }
+  let pub = null;
+  if (room.kind === 'dm') {
+    const mine = members.includes(user.id);
+    const other = members.find(m => m !== user.id);
+    name = mine ? (pu(other)?.name || 'محادثة') : members.map(m => pu(m)?.name).join(' و');
+    const cons = dmConsents(room.id);
+    pub = { public: cons.length >= 2 && members.every(m => cons.includes(m)), mine: cons.includes(user.id), other: !!other && cons.includes(other), otherName: pu(other)?.name };
+  }
   const last = q(`SELECT body, kind, created_at FROM messages WHERE room_id=? AND deleted=0 ORDER BY id DESC LIMIT 1`).get(room.id);
   return {
     id: room.id, kind: room.kind, scope: room.scope, name, topic: room.topic, ownerId: room.owner_id,
@@ -121,7 +132,7 @@ function roomView(room, user) {
     moderators: roomModerators(room).map(pu).filter(Boolean), canModerate: isModerator(room, user),
     pinned: room.pinned_msg_id ? msgView(q(`SELECT * FROM messages WHERE id=?`).get(room.pinned_msg_id)) : null,
     last: last ? { text: last.kind === 'voice' ? '🎙 رسالة صوتية' : last.body, at: last.created_at } : null,
-    liveCall: [...calls.values()].find(c => c.roomId === room.id) ? true : false,
+    liveCall: [...calls.values()].find(c => c.roomId === room.id) ? true : false, publicDm: pub,
   };
 }
 function msgView(m) {
@@ -171,13 +182,28 @@ async function refreshCloudflareTurn() {
   } catch (e) { console.error('turn', e.message); }
 }
 refreshCloudflareTurn(); setInterval(refreshCloudflareTurn, 12 * HOUR);
+// Open Relay من Metered: خطة مجانية بلا بطاقة
+let meteredIce = null;
+async function refreshMeteredTurn() {
+  const app = process.env.METERED_APP, key = process.env.METERED_API_KEY;
+  if (!app || !key) return;
+  try {
+    const host = app.includes('.') ? app : `${app}.metered.live`;
+    const r = await fetch(`https://${host}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (Array.isArray(d)) meteredIce = d;
+  } catch (e) { console.error('metered turn', e.message); }
+}
+refreshMeteredTurn(); setInterval(refreshMeteredTurn, 6 * HOUR);
 function iceServers() {
   const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
   if (cfIce) list.push(...cfIce);
+  if (meteredIce) list.push(...meteredIce.filter(s => !String(s.urls).startsWith('stun:')));
   if (process.env.TURN_URL) list.push({ urls: process.env.TURN_URL.split(','), username: process.env.TURN_USER, credential: process.env.TURN_PASS });
   return list;
 }
-const hasTurn = () => !!(cfIce || process.env.TURN_URL);
+const hasTurn = () => !!(cfIce || meteredIce || process.env.TURN_URL);
 
 // ---------- الفلتر: يُطبّق على كل نص ينشره العضو ----------
 function autoReport(u) {
@@ -476,7 +502,7 @@ app.get('/api/rooms/browse', auth, (req, res) => { // كل الساحات: أي 
 });
 app.get('/api/rooms/:id', auth, (req, res) => {
   const room = getRoom.get(req.params.id);
-  if (!canAccessRoom(room, req.user)) return fail(res, 'هذه المجموعة مغلقة', 403);
+  if (!canAccessRoom(room, req.user)) return fail(res, room?.kind === 'dm' ? 'هذه محادثة خاصة بين عضوين' : 'هذه المجموعة مغلقة', 403);
   const members = q(`SELECT user_id FROM room_members WHERE room_id=?`).all(room.id).map(r => pu(r.user_id));
   res.json({ ...roomView(room, req.user), members });
 });
@@ -542,6 +568,36 @@ app.post('/api/dm', auth, (req, res) => {
   }
   res.json(roomView(getRoom.get(id), req.user));
 });
+app.post('/api/rooms/:id/public', auth, (req, res) => {
+  const room = getRoom.get(req.params.id);
+  if (!room || room.kind !== 'dm' || !isMember.get(room.id, req.user.id)) return fail(res, 'هذا للمحادثات الخاصة بين عضوين');
+  const was = isPublicDm(room);
+  if (req.body?.allow) q(`INSERT OR IGNORE INTO dm_public VALUES (?,?,?)`).run(room.id, req.user.id, now());
+  else q(`DELETE FROM dm_public WHERE room_id=? AND user_id=?`).run(room.id, req.user.id);
+  const isNow = isPublicDm(room);
+  const other = room.id.split(':').slice(1).map(Number).find(x => x !== req.user.id);
+  if (isNow && !was) postMessage(room.id, null, 'system', '🌐 وافق الطرفان: أصبحت المحادثة علنية، يقرؤها ويسمعها كل الأعضاء');
+  else if (!isNow && was) {
+    postMessage(room.id, null, 'system', `🔒 ألغى ${req.user.display_name} العلنية: عادت المحادثة خاصة`);
+    // المتابعون من غير الطرفين يخرجون فوراً
+    const ids = room.id.split(':').slice(1).map(Number);
+    io.in(`room:${room.id}`).fetchSockets().then(list => list.filter(sk => !ids.includes(sk.data.uid)).forEach(sk => { sk.leave(`room:${room.id}`); sk.emit('room:closed', { id: room.id }); }));
+  }
+  else if (req.body?.allow) { postMessage(room.id, null, 'system', `${req.user.display_name} يطلب جعل المحادثة علنية — تصبح علنية إذا وافق الطرف الآخر`); notify(other, { kind: 'dm', room: room.id, text: `${req.user.display_name} يطلب جعل محادثتكما علنية` }); }
+  io.to(`room:${room.id}`).emit('room:updated', { id: room.id });
+  res.json(roomView(getRoom.get(room.id), req.user));
+});
+app.get('/api/public', auth, (req, res) => {
+  const rows = q(`SELECT room_id FROM dm_public GROUP BY room_id HAVING COUNT(*)>=2`).all();
+  const list = rows.map(r => {
+    const room = getRoom.get(r.room_id); if (!room) return null;
+    const members = q(`SELECT user_id FROM room_members WHERE room_id=?`).all(room.id).map(x => pu(x.user_id));
+    const last = q(`SELECT body, kind, created_at FROM messages WHERE room_id=? AND deleted=0 AND kind<>'system' ORDER BY id DESC LIMIT 1`).get(room.id);
+    const counts = q(`SELECT SUM(kind='text') t, SUM(kind='voice') v FROM messages WHERE room_id=? AND deleted=0`).get(room.id);
+    return { id: room.id, members, last: last ? { text: last.kind === 'voice' ? '🎙 رسالة صوتية' : last.body, at: last.created_at } : null, texts: counts.t || 0, voices: counts.v || 0 };
+  }).filter(Boolean).filter(x => !x.members.some(m => m?.deleted)).sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
+  res.json(list.slice(0, 50));
+});
 app.post('/api/rooms/:id/moderate', auth, (req, res) => {
   const room = getRoom.get(req.params.id);
   if (!room || !isModerator(room, req.user)) return fail(res, 'إدارة هذه الساحة لصاحب المنصب فقط', 403);
@@ -566,6 +622,7 @@ app.post('/api/messages/:id/delete', auth, (req, res) => {
 function canPost(room, user) {
   if (!canAccessRoom(room, user)) return 'لا يمكنك الكتابة هنا';
   if (room.kind === 'group' && !isMember.get(room.id, user.id)) return 'انضم إلى المجموعة أولاً لتشارك';
+  if (room.kind === 'dm' && !isMember.get(room.id, user.id)) return 'هذه محادثة علنية بين عضوين، للقراءة والاستماع فقط';
   if (room.locked && !isModerator(room, user)) return 'صاحب المنصب أوقف الكتابة في هذه الساحة مؤقتاً';
   return null;
 }
@@ -798,7 +855,7 @@ io.use((socket, next) => {
   if (!s) return next(new Error('auth'));
   const u = userById.get(s.user_id);
   if (!u || u.banned || u.deleted) return next(new Error('auth'));
-  socket.uid = s.user_id; next();
+  socket.uid = s.user_id; socket.data.uid = s.user_id; next();
 });
 io.on('connection', (socket) => {
   const uid = socket.uid;

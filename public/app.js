@@ -239,12 +239,13 @@
       <div class="chat-head">
         <button class="icon-btn" id="backBtn" aria-label="رجوع">${ICON.back}</button>
         <div class="grow"><div class="name">${esc(room.name)}</div>
-          <div class="mods">${room.kind === 'dm' ? 'محادثة بينكما' : room.moderators.length ? 'يديرها ' + room.moderators.map(m => esc(m.name)).join('، ') : room.kind === 'group' ? '' : 'المنصب شاغر'}${room.topic ? '، ' + esc(room.topic) : ''}</div></div>
-        ${room.kind === 'dm' ? `<button class="icon-btn" id="dmCall" aria-label="مكالمة صوتية">${ICON.phone}</button>` : `<button class="icon-btn" id="voiceBtn" aria-label="نقاش صوتي">${ICON.mic}</button>`}
+          <div class="mods">${room.kind === 'dm' ? (room.isMember ? (room.publicDm?.public ? 'محادثة علنية بينكما' : 'محادثة بينكما') : 'محادثة علنية بين عضوين') : room.moderators.length ? 'يديرها ' + room.moderators.map(m => esc(m.name)).join('، ') : room.kind === 'group' ? '' : 'المنصب شاغر'}${room.topic ? '، ' + esc(room.topic) : ''}</div></div>
+        ${room.kind === 'dm' && !room.isMember ? '' : room.kind === 'dm' ? `<button class="icon-btn" id="dmCall" aria-label="مكالمة صوتية">${ICON.phone}</button>` : `<button class="icon-btn" id="voiceBtn" aria-label="نقاش صوتي">${ICON.mic}</button>`}
         <button class="icon-btn" id="moreBtn" aria-label="المزيد">${ICON.more}</button>
       </div>
       <div id="callBar"></div>
       <div id="pinBar"></div>
+      <div id="pubBar"></div>
       <div class="msgs" id="msgs"></div>
       <div class="composer" id="composer"></div>
     </div>`;
@@ -252,7 +253,7 @@
     $('#moreBtn').onclick = () => roomMenu(room);
     if ($('#voiceBtn')) $('#voiceBtn').onclick = () => startRoomCall(room);
     if ($('#dmCall')) $('#dmCall').onclick = () => { const other = room.members.find(m => m.id !== App.me.id); if (other) requestCall(other); };
-    renderCallBar(); renderPinned(); renderComposer();
+    renderCallBar(); renderPinned(); renderPublicBar(); renderComposer();
     const msgs = await api(`/api/rooms/${encodeURIComponent(id)}/messages`);
     $('#msgs').innerHTML = msgs.length ? msgs.map(msgHtml).join('') : `<div class="msg-system">ابدأ النقاش — اكتب رأيك أو سجّل رسالة صوتية</div>`;
     scrollBottom();
@@ -274,8 +275,18 @@
     const p = App.room?.pinned; const el = $('#pinBar'); if (!el) return;
     el.innerHTML = p && !p.deleted ? `<div class="pinned">📌 <span><b>${esc(p.user?.name || '')}:</b> ${esc(p.body || 'رسالة صوتية')}</span></div>` : '';
   }
+  function renderPublicBar() {
+    const p = App.room?.publicDm; const el = $('#pubBar'); if (!el || !p) return;
+    const member = App.room.isMember;
+    el.innerHTML = p.public
+      ? `<div class="pubbar on">🌐 <span style="flex:1">محادثة علنية: يقرؤها ويسمعها كل الأعضاء${member ? '' : '، وأنت تتابعها'}</span>${member ? '<button class="btn sm ghost" data-pub="0">اجعلها خاصة</button>' : ''}</div>`
+      : member && p.other && !p.mine ? `<div class="pubbar">${esc(p.otherName || '')} يطلب جعل المحادثة علنية ليتابعها الأعضاء <button class="btn sm gum" data-pub="1">وافق</button></div>`
+      : member && p.mine && !p.other ? `<div class="pubbar">طلبت جعل المحادثة علنية، بانتظار موافقة ${esc(p.otherName || '')} <button class="btn sm ghost" data-pub="0">تراجع</button></div>` : '';
+    el.onclick = async (e) => { const b = e.target.closest('[data-pub]'); if (!b) return; try { await post(`/api/rooms/${encodeURIComponent(App.room.id)}/public`, { allow: b.dataset.pub === '1' }); } catch (err) { App.toast(err.message); } };
+  }
   function renderComposer() {
     const room = App.room; const el = $('#composer'); if (!el) return;
+    if (room.kind === 'dm' && !room.isMember) { el.innerHTML = `<div class="locked-note">🌐 محادثة علنية بين عضوين: للقراءة والاستماع فقط</div>`; return; }
     if (room.kind === 'group' && !room.isMember) {
       el.innerHTML = room.isOpen ? `<button class="btn block" id="joinGroup">انضم إلى المجموعة لتشارك</button>` : `<div class="locked-note">مجموعة مغلقة — تحتاج دعوة من منشئها</div>`;
       $('#joinGroup') && ($('#joinGroup').onclick = async () => { try { await post(`/api/groups/${encodeURIComponent(room.id)}/join`); viewRoom(room.id); } catch (e) { App.toast(e.message); } });
@@ -339,6 +350,58 @@
     $('#recCancel').onclick = () => { rec.cancel = true; mr.stop(); };
     $('#recSend').onclick = () => mr.stop();
   }
+  // مشغّل الرسائل الصوتية مثل الواتساب: تشغيل، شريط تقدم، سرعة، وتشغيل الرسالة التالية تلقائياً
+  const mmss = (s) => `${Math.floor((s || 0) / 60)}:${String(Math.round(s || 0) % 60).padStart(2, '0')}`;
+  const PLAY = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  const PAUSE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>';
+  function voiceHtml(m) {
+    return `<div class="vn" data-src="${esc(m.audio)}" data-dur="${m.duration || 0}"><button class="vn-play" aria-label="تشغيل الرسالة الصوتية">${PLAY}</button><div class="vn-track" role="slider" aria-label="موضع التشغيل"><i></i></div><span class="vn-time">${mmss(m.duration)}</span><button class="vn-speed" aria-label="سرعة التشغيل">${store.get('vnSpeed') || '1'}×</button></div>`;
+  }
+  const player = { audio: new Audio(), el: null };
+  player.audio.preload = 'none';
+  function vnUI(el, playing) {
+    if (!el) return;
+    el.classList.toggle('playing', playing);
+    el.querySelector('.vn-play').innerHTML = playing ? PAUSE : PLAY;
+  }
+  function vnPlay(el) {
+    if (player.el === el && !player.audio.paused) { player.audio.pause(); return; }
+    if (player.el !== el) {
+      if (player.el) { vnUI(player.el, false); player.el.querySelector('.vn-track i').style.width = '0'; player.el.querySelector('.vn-time').textContent = mmss(player.el.dataset.dur); }
+      player.el = el; player.audio.src = el.dataset.src;
+    }
+    player.audio.playbackRate = Number(store.get('vnSpeed') || 1);
+    player.audio.play().catch(() => App.toast('تعذّر تشغيل الرسالة الصوتية'));
+  }
+  player.audio.onplay = () => vnUI(player.el, true);
+  player.audio.onpause = () => vnUI(player.el, false);
+  player.audio.ontimeupdate = () => {
+    const el = player.el; if (!el) return;
+    const d = isFinite(player.audio.duration) ? player.audio.duration : Number(el.dataset.dur) || 1;
+    el.querySelector('.vn-track i').style.width = Math.min(100, 100 * player.audio.currentTime / d) + '%';
+    el.querySelector('.vn-time').textContent = mmss(player.audio.currentTime);
+  };
+  player.audio.onended = () => {
+    const el = player.el; vnUI(el, false);
+    if (el) { el.querySelector('.vn-track i').style.width = '0'; el.querySelector('.vn-time').textContent = mmss(el.dataset.dur); }
+    // الرسالة الصوتية التالية في نفس المحادثة تشتغل وحدها
+    const all = [...document.querySelectorAll('#msgs .vn')]; const next = all[all.indexOf(el) + 1];
+    if (next) vnPlay(next); else player.el = null;
+  };
+  document.addEventListener('click', (e) => {
+    const vn = e.target.closest('.vn'); if (!vn) return;
+    if (e.target.closest('.vn-play')) return vnPlay(vn);
+    if (e.target.closest('.vn-speed')) {
+      const next = { '1': '1.5', '1.5': '2', '2': '1' }[store.get('vnSpeed') || '1'];
+      store.set('vnSpeed', next); document.querySelectorAll('.vn-speed').forEach(b => b.textContent = next + '×');
+      player.audio.playbackRate = Number(next); return;
+    }
+    const tr = e.target.closest('.vn-track');
+    if (tr && player.el === vn && isFinite(player.audio.duration)) {
+      const r = tr.getBoundingClientRect(); const x = (r.right - e.clientX) / r.width; // من اليمين لليسار
+      player.audio.currentTime = Math.max(0, Math.min(1, x)) * player.audio.duration;
+    }
+  });
   function msgHtml(m) {
     if (m.kind === 'system') return `<div class="msg-system" data-id="${m.id}">${esc(m.body)}</div>`;
     if (m.kind === 'poll') return `<div class="poll" data-poll="${m.refId}" data-id="${m.id}"><div class="small muted">📊 استطلاع من ${esc(m.user?.name || '')}</div><b>${esc(m.body || '')}</b><div class="poll-body"></div></div>`;
@@ -348,7 +411,7 @@
     if (!mine && m.user && (App.blocks || []).includes(m.user.id)) return `<div class="msg-system" data-id="${m.id}">رسالة من عضو حظرته</div>`;
     return `<div class="msg ${mine ? 'me' : ''}" data-id="${m.id}">
       ${!mine ? `<div class="who-line"><b>${esc(m.user?.name || '')}</b>${stamp(m.user?.office)}${m.user && !m.user.office && App.room?.kind !== 'locality' ? `<span>${esc(m.user.localityName || '')}</span>` : ''}</div>` : ''}
-      <div class="bubble">${m.deleted ? '<span class="deleted">حُذفت هذه الرسالة</span>' : m.kind === 'voice' ? `<audio controls preload="none" src="${esc(m.audio)}"></audio><span class="voice-dur">🎙 ${Math.floor((m.duration || 0) / 60)}:${String(Math.round(m.duration || 0) % 60).padStart(2, '0')}</span>` : esc(m.body)}<span class="time">${fmtTime(m.at)}</span></div>
+      <div class="bubble">${m.deleted ? '<span class="deleted">حُذفت هذه الرسالة</span>' : m.kind === 'voice' ? voiceHtml(m) : esc(m.body)}<span class="time">${fmtTime(m.at)}</span></div>
       ${!m.deleted ? `<div class="msg-actions">${App.room?.canModerate && App.room.kind !== 'dm' ? `<button data-pin="${m.id}">تثبيت</button>` : ''}${canDel ? `<button data-del="${m.id}">حذف</button>` : ''}${!mine ? `<button data-report="${m.id}">إبلاغ</button>` : ''}</div>` : ''}
     </div>`;
   }
@@ -364,6 +427,7 @@
     if (room.kind !== 'dm') items.push(['result', 'اكتب نتيجة من هذا النقاش']);
     if (room.kind !== 'dm' && room.canModerate) items.push(['poll', '📊 استطلاع جديد']);
     if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ عضواً إلى المجموعة']);
+    if (room.kind === 'dm' && room.isMember) items.push(['pub', room.publicDm?.mine ? '🔒 ألغِ موافقتي على العلنية' : '🌐 اجعل المحادثة علنية (بموافقة الطرفين)']);
     if (room.kind === 'group' || room.kind === 'dm') items.push(['members', `الأعضاء (${room.memberCount})`]);
     if (room.canModerate && room.kind !== 'dm') items.push([room.locked ? 'unlock' : 'lock', room.locked ? 'افتح الكتابة في الساحة' : 'أوقف الكتابة مؤقتاً'], ['unpin', 'ألغِ تثبيت الرسالة']);
     if (room.kind === 'group' && room.isMember) items.push(['leave', 'غادر المجموعة']);
@@ -371,7 +435,8 @@
       root.onclick = async (e) => {
         const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
         try {
-          if (a === 'poll') { closeModal(); App.pollForm(room); }
+          if (a === 'pub') { closeModal(); await post(`/api/rooms/${encodeURIComponent(room.id)}/public`, { allow: !room.publicDm?.mine }); App.toast(room.publicDm?.mine ? 'ألغيت موافقتك' : 'أرسلنا الطلب. تصبح علنية حين يوافق الطرف الآخر'); }
+          else if (a === 'poll') { closeModal(); App.pollForm(room); }
           else if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
           else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
           else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن، ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
@@ -445,7 +510,12 @@
   }
   async function viewLive() {
     const list = App.live;
-    page(`<div class="section-title"><h2>مباشر الآن</h2></div>
+    let pubs = []; try { pubs = await api('/api/public'); } catch {}
+    const pubHtml = `<div class="section-title"><h2>محادثات علنية</h2></div>
+      <p class="muted small" style="margin-top:-4px">محادثات بين عضوين وافقا على أن يتابعها الجميع، كتابة ورسائل صوتية.</p>
+      ${pubs.length ? `<div class="list">${pubs.map(p => `<button class="row" data-goroom="${esc(p.id)}"><span class="faces" style="display:flex">${p.members.map(m => av(m)).join('')}</span><span class="grow"><span class="title">${p.members.map(m => esc(m.name)).join(' و')}</span><span class="sub">${p.members.filter(m => m.office).map(m => esc(m.office.title)).join('، ') || 'مواطنون'}، ${p.texts} رسالة و${p.voices} صوتية${p.last ? '، آخرها: ' + esc(p.last.text).slice(0, 40) : ''}</span></span>${ICON.chev}</button>`).join('')}</div>`
+        : '<div class="list empty small">لا محادثات علنية بعد. في أي محادثة خاصة اضغط (⋮) ثم «اجعل المحادثة علنية».</div>'}`;
+    page(`${pubHtml}<div class="section-title"><h2>مباشر الآن</h2></div>
       <p class="muted small" style="margin-top:-4px">نقاشات صوتية سمح كل متحدثيها بالاستماع العلني، ونقاشات الساحات المفتوحة لك.</p>
       ${list.length ? list.map(c => `<div class="live-card">
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><h3>${esc(c.title)}</h3>${c.public ? '<span class="live-pill">علني</span>' : '<span class="small muted">خاص بالساحة</span>'}</div>
@@ -1023,6 +1093,7 @@
     });
     s.on('msg:deleted', ({ id }) => { const el = document.querySelector(`#msgs [data-id="${id}"] .bubble`); if (el) el.innerHTML = '<span class="deleted">حُذفت هذه الرسالة</span>'; });
     s.on('room:updated', ({ id }) => { if (App.room?.id === id) viewRoom(id); });
+    s.on('room:closed', ({ id }) => { if (App.room?.id === id) { App.toast('عادت هذه المحادثة خاصة'); go('live'); } });
     s.on('room:call', ({ room, call }) => { if (App.room?.id === room) { App.room.call = call; renderCallBar(); } });
     s.on('calls:live', (list) => { App.live = list; setLiveDot(); if (location.hash.startsWith('#/live')) viewLive(); });
     s.on('unread:ping', () => loadUnread());
