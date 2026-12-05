@@ -10,6 +10,9 @@ const { q, db, DATA_DIR } = require('./src/db');
 const S = require('./src/sudan');
 const Push = require('./src/push');
 const Kumsari = require('./src/kumsari');
+const Mod = require('./src/moderation');
+const Econ = require('./src/economy');
+const compression = require('compression');
 
 const PORT = process.env.PORT || 3000;
 const ELECTION_HOURS = Number(process.env.ELECTION_HOURS || 48);   // مدة الاقتراع
@@ -22,6 +25,7 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });
 app.set('trust proxy', 1);
+app.use(compression());
 // ترويسات الأمان
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN',
@@ -64,8 +68,9 @@ function publicUser(u) {
   const off = userOffice(u.id);
   const st = S.STATE_MAP[u.state];
   if (u.deleted) return { id: u.id, name: 'حساب محذوف', username: '', state: u.state, stateName: '', locality: u.locality, localityName: '', isAdmin: false, office: null, online: false, deleted: true };
+  const invites = q(`SELECT COUNT(*) n FROM users WHERE invited_by=? AND deleted=0`).get(u.id).n;
   return {
-    id: u.id, name: u.display_name, username: u.username, banned: !!u.banned, state: u.state, stateName: st?.name,
+    id: u.id, name: u.display_name, username: u.username, banned: !!u.banned, invites, ambassador: invites >= 5, state: u.state, stateName: st?.name,
     locality: u.locality, localityName: S.localityName(u.locality), isAdmin: !!u.is_admin,
     office: off ? { id: off.id, title: off.title, level: off.level } : null,
     online: online.has(u.id),
@@ -152,11 +157,65 @@ app.get('/api/meta', (req, res) => {
     ice: iceServers(),
   });
 });
+// خوادم الاتصال: STUN مجاني دائماً، وTURN من Cloudflare (بيانات مؤقتة تتجدد) أو من متغيرات البيئة
+let cfIce = null;
+async function refreshCloudflareTurn() {
+  const id = process.env.CF_TURN_KEY_ID, token = process.env.CF_TURN_API_TOKEN;
+  if (!id || !token) return;
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${id}/credentials/generate-ice-servers`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 86400 }) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (Array.isArray(d.iceServers)) cfIce = d.iceServers;
+  } catch (e) { console.error('turn', e.message); }
+}
+refreshCloudflareTurn(); setInterval(refreshCloudflareTurn, 12 * HOUR);
 function iceServers() {
   const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  if (cfIce) list.push(...cfIce);
   if (process.env.TURN_URL) list.push({ urls: process.env.TURN_URL.split(','), username: process.env.TURN_USER, credential: process.env.TURN_PASS });
   return list;
 }
+const hasTurn = () => !!(cfIce || process.env.TURN_URL);
+
+// ---------- الفلتر: يُطبّق على كل نص ينشره العضو ----------
+function autoReport(u) {
+  q(`INSERT INTO reports (reporter_id, kind, target_id, target_user, reason, created_at) VALUES (?,?,?,?,?,?)`)
+    .run(u.id, 'user', String(u.id), u.id, 'الفلتر الآلي: ألفاظ مخالفة 3 مرات خلال يوم', now());
+  q(`SELECT id FROM users WHERE is_admin=1`).all().forEach(a => notify(a.id, { kind: 'report', text: `الفلتر رصد ألفاظاً مخالفة متكررة من ${u.display_name}` }));
+}
+function clean(user, text) { return Mod.moderate(user, text, autoReport); }
+// يفحص عدة حقول؛ يرجع نصاً عن أول حقل محجوب، أو الحقول بعد إخفاء الشتائم
+function cleanAll(user, fields) {
+  const out = {};
+  for (const [k, v] of Object.entries(fields)) { const r = clean(user, v); if (r.error) return { error: r.error }; out[k] = r.text; }
+  return { fields: out };
+}
+
+// ---------- شروط المشاركة في الانتخابات ----------
+const VOTE_MIN_HOURS = Number(process.env.VOTE_MIN_HOURS ?? 24), VOTE_MIN_ACTS = Number(process.env.VOTE_MIN_ACTS ?? 3);
+const RUN_MIN_DAYS = Number(process.env.RUN_MIN_DAYS ?? 3), RUN_MIN_ACTS = Number(process.env.RUN_MIN_ACTS ?? 10);
+function activityOf(uid) {
+  const n = (sql) => q(sql).get(uid).n;
+  return n(`SELECT COUNT(*) n FROM messages WHERE user_id=? AND kind IN ('text','voice') AND deleted=0`)
+    + n(`SELECT COUNT(*) n FROM result_comments WHERE user_id=?`) + n(`SELECT COUNT(*) n FROM result_support WHERE user_id=?`)
+    + 3 * n(`SELECT COUNT(*) n FROM results WHERE author_id=?`);
+}
+const cnt = (n, one, two, few, many) => n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${many}`;
+function eligibility(user) {
+  const u = q(`SELECT created_at, is_admin FROM users WHERE id=?`).get(user.id);
+  const ageH = (now() - u.created_at) / HOUR, acts = activityOf(user.id);
+  if (u.is_admin) return { canVote: true, canRun: true, acts, ageH };
+  const needVote = [], needRun = [];
+  if (ageH < VOTE_MIN_HOURS) needVote.push(`يمر ${cnt(Math.ceil(VOTE_MIN_HOURS - ageH), 'ساعة', 'ساعتان', 'ساعات', 'ساعة')} على تسجيلك`);
+  if (acts < VOTE_MIN_ACTS) needVote.push(`تشارك ${cnt(VOTE_MIN_ACTS - acts, 'مشاركة واحدة', 'مشاركتين', 'مشاركات', 'مشاركة')} أخرى (رسالة، تعليق، تأييد)`);
+  if (ageH < RUN_MIN_DAYS * 24) needRun.push(`يمر ${cnt(Math.ceil(RUN_MIN_DAYS - ageH / 24), 'يوم', 'يومان', 'أيام', 'يوماً')} على تسجيلك`);
+  if (acts < RUN_MIN_ACTS) needRun.push(`تشارك ${cnt(RUN_MIN_ACTS - acts, 'مشاركة واحدة', 'مشاركتين', 'مشاركات', 'مشاركة')} أخرى`);
+  return { canVote: !needVote.length, canRun: !needRun.length, needVote, needRun, acts, ageH,
+    rules: { voteHours: VOTE_MIN_HOURS, voteActs: VOTE_MIN_ACTS, runDays: RUN_MIN_DAYS, runActs: RUN_MIN_ACTS } };
+}
+const deviceOf = (req) => String(req.get('x-device') || '').slice(0, 64) || null;
 
 app.post('/api/register', (req, res) => {
   if (limited('reg:' + req.ip, 30, HOUR)) return fail(res, 'تسجيلات كثيرة من هذه الشبكة، حاول بعد قليل', 429);
@@ -166,14 +225,20 @@ app.post('/api/register', (req, res) => {
   if (!password || password.length < 6) return fail(res, 'كلمة المرور 6 أحرف على الأقل');
   const dn = String(display_name || '').trim().slice(0, 40);
   if (dn.length < 2) return fail(res, 'اكتب اسمك الذي يظهر للأعضاء');
+  if (Mod.check(dn).action !== 'ok' || Mod.check(username).action !== 'ok') return fail(res, 'اختر اسماً لائقاً');
   if (!S.STATE_MAP[state] || !S.localityName(locality) || !locality.startsWith(state + ':')) return fail(res, 'اختر ولايتك ومحليتك');
   if (q(`SELECT 1 FROM users WHERE username=?`).get(username)) return fail(res, 'اسم المستخدم مستخدم من قبل، اختر غيره');
   const salt = crypto.randomBytes(16).toString('hex');
   const first = !q(`SELECT 1 FROM users LIMIT 1`).get();
   const admins = (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
   const isAdmin = first || admins.includes(username.toLowerCase()) ? 1 : 0;
-  const r = q(`INSERT INTO users (username, pass_hash, salt, display_name, state, locality, is_admin, created_at) VALUES (?,?,?,?,?,?,?,?)`)
-    .run(username, hash(password, salt), salt, dn, state, locality, isAdmin, now());
+  const inviter = req.body.ref ? q(`SELECT id FROM users WHERE invite_code=? AND deleted=0`).get(String(req.body.ref)) : null;
+  const r = q(`INSERT INTO users (username, pass_hash, salt, display_name, state, locality, is_admin, created_at, invited_by, device_id, invite_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(username, hash(password, salt), salt, dn, state, locality, isAdmin, now(), inviter?.id ?? null, deviceOf(req), newInviteCode());
+  if (inviter) {
+    const n = q(`SELECT COUNT(*) n FROM users WHERE invited_by=?`).get(inviter.id).n;
+    notify(inviter.id, { kind: 'invite', text: n === 5 ? `مبروك! أصبحت «سفير المحلية» بخمس دعوات. آخرهم ${dn}` : `${dn} سجّل في شمارات من رابط دعوتك` });
+  }
   const token = crypto.randomBytes(24).toString('hex');
   q(`INSERT INTO sessions VALUES (?,?,?)`).run(token, r.lastInsertRowid, now());
   res.json({ token, user: pu(r.lastInsertRowid) });
@@ -188,12 +253,25 @@ app.post('/api/login', (req, res) => {
   const u = q(`SELECT * FROM users WHERE username=?`).get(username || '');
   if (!u || u.deleted || hash(password || '', u.salt) !== u.pass_hash) { limited(failKey, 8, 15 * 60e3); return fail(res, 'اسم المستخدم أو كلمة المرور غير صحيحة'); }
   if (u.banned) return fail(res, 'أوقف مشرف التطبيق هذا الحساب لمخالفته شروط الاستخدام', 403);
+  if (deviceOf(req)) q(`UPDATE users SET device_id=? WHERE id=?`).run(deviceOf(req), u.id);
   const token = crypto.randomBytes(24).toString('hex');
   q(`INSERT INTO sessions VALUES (?,?,?)`).run(token, u.id, now());
   res.json({ token, user: pu(u.id) });
 });
 app.post('/api/logout', auth, (req, res) => { q(`DELETE FROM sessions WHERE token=?`).run(req.get('x-token')); res.json({ ok: true }); });
-app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), inbox: inboxFor(req.user).length + followupsFor(req.user).length }));
+function newInviteCode() { let c; do { c = crypto.randomBytes(4).toString('base64url').replace(/[-_]/g, '').slice(0, 6).toLowerCase(); } while (c.length < 6 || q(`SELECT 1 FROM users WHERE invite_code=?`).get(c)); return c; }
+function inviteCode(uid) {
+  const u = q(`SELECT invite_code FROM users WHERE id=?`).get(uid);
+  if (u.invite_code) return u.invite_code;
+  const c = newInviteCode(); q(`UPDATE users SET invite_code=? WHERE id=?`).run(c, uid); return c;
+}
+app.get('/api/me', auth, (req, res) => res.json({ user: pu(req.user.id), inbox: inboxFor(req.user).length + followupsFor(req.user).length,
+  invite: { code: inviteCode(req.user.id), count: q(`SELECT COUNT(*) n FROM users WHERE invited_by=? AND deleted=0`).get(req.user.id).n }, eligibility: eligibility(req.user) }));
+app.get('/api/invite/:code', (req, res) => {
+  const u = q(`SELECT id, display_name, state, locality FROM users WHERE invite_code=? AND deleted=0 AND banned=0`).get(String(req.params.code).toLowerCase());
+  if (!u) return fail(res, 'رابط الدعوة غير صحيح', 404);
+  res.json({ name: u.display_name, state: u.state, locality: u.locality, stateName: S.STATE_MAP[u.state]?.name, localityName: S.localityName(u.locality) });
+});
 app.post('/api/me/password', auth, (req, res) => {
   const { old_password, new_password } = req.body || {};
   const u = q(`SELECT * FROM users WHERE id=?`).get(req.user.id);
@@ -310,8 +388,11 @@ app.post('/api/elections/nominate', auth, (req, res) => {
   if (userOffice(req.user.id)) return fail(res, 'أنت تشغل منصباً الآن. استقل منه أولاً لتترشح لمنصب آخر');
   const already = q(`SELECT e.office_id FROM candidates c JOIN elections e ON e.id=c.election_id WHERE c.user_id=? AND e.status='open'`).get(req.user.id);
   if (already) return fail(res, `أنت مرشح الآن لمنصب ${S.OFFICE_MAP[already.office_id].title}. انسحب منه أولاً`);
-  const p = String(platform || '').trim().slice(0, 600);
+  const el = eligibility(req.user);
+  if (!el.canRun) return fail(res, `للترشح يلزم أن ${el.needRun.join('، وأن ')}. هذا يحمي الانتخابات من الحسابات المزيفة`);
+  let p = String(platform || '').trim().slice(0, 600);
   if (p.length < 10) return fail(res, 'اكتب برنامجك الانتخابي في سطرين على الأقل');
+  const cp = clean(req.user, p); if (cp.error) return fail(res, cp.error); p = cp.text;
   let e = q(`SELECT * FROM elections WHERE office_id=? AND status='open'`).get(office_id);
   if (!e) {
     const h = q(`SELECT term_end FROM office_holders WHERE office_id=?`).get(office_id);
@@ -332,8 +413,10 @@ app.post('/api/elections/vote', auth, (req, res) => {
   const e = q(`SELECT * FROM elections WHERE id=? AND status='open'`).get(req.body.election_id);
   if (!e) return fail(res, 'هذا الانتخاب أُغلق');
   if (!eligible(S.OFFICE_MAP[e.office_id], req.user)) return fail(res, 'التصويت لمواطني هذه المنطقة فقط');
+  const el = eligibility(req.user);
+  if (!el.canVote) return fail(res, `للتصويت يلزم أن ${el.needVote.join('، وأن ')}. هذا يحمي الانتخابات من الحسابات المزيفة`);
   if (!q(`SELECT 1 FROM candidates WHERE election_id=? AND user_id=?`).get(e.id, req.body.candidate_id)) return fail(res, 'المرشح غير موجود');
-  q(`INSERT INTO votes VALUES (?,?,?) ON CONFLICT(election_id, voter_id) DO UPDATE SET candidate_id=excluded.candidate_id`).run(e.id, req.user.id, req.body.candidate_id);
+  q(`INSERT INTO votes (election_id, voter_id, candidate_id, device_id) VALUES (?,?,?,?) ON CONFLICT(election_id, voter_id) DO UPDATE SET candidate_id=excluded.candidate_id, device_id=excluded.device_id`).run(e.id, req.user.id, req.body.candidate_id, deviceOf(req));
   res.json(electionView(e, req.user));
 });
 app.post('/api/elections/close', auth, (req, res) => {
@@ -377,6 +460,8 @@ function tick() {
   }
 }
 setInterval(tick, 60e3);
+Econ.init();
+setInterval(() => Econ.tick((stateId, amount) => postMessage(`state:${stateId}`, null, 'system', `💰 وصل المخصص الشهري لولاية ${S.STATE_MAP[stateId].name}: ${Econ.fmt(amount)} مليون جنيه`)), 10 * 60e3);
 
 // ---------- القاعات والمجموعات والرسائل ----------
 app.get('/api/rooms', auth, (req, res) => {
@@ -404,12 +489,14 @@ app.get('/api/rooms/:id/messages', auth, (req, res) => {
 });
 app.post('/api/groups', auth, (req, res) => {
   const { name, topic, is_open = true, max_members = 10 } = req.body || {};
-  const n = String(name || '').trim().slice(0, 50);
+  const cg = cleanAll(req.user, { n: String(name || '').trim().slice(0, 50), tp: String(topic || '').slice(0, 200) });
+  if (cg.error) return fail(res, cg.error);
+  const n = cg.fields.n;
   if (n.length < 3) return fail(res, 'اكتب اسماً للمجموعة');
   const id = 'g:' + crypto.randomBytes(6).toString('hex');
   const max = Math.min(50, Math.max(2, Number(max_members) || 10));
   q(`INSERT INTO rooms (id, kind, scope, name, topic, owner_id, is_open, max_members, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run(id, 'group', req.user.state, n, String(topic || '').slice(0, 200), req.user.id, is_open ? 1 : 0, max, now());
+    .run(id, 'group', req.user.state, n, cg.fields.tp, req.user.id, is_open ? 1 : 0, max, now());
   q(`INSERT INTO room_members VALUES (?,?)`).run(id, req.user.id);
   postMessage(id, null, 'system', `${req.user.display_name} أنشأ المجموعة`);
   res.json(roomView(getRoom.get(id), req.user));
@@ -528,12 +615,13 @@ function resultView(r, user, full = false) {
   const support = q(`SELECT COUNT(*) n FROM result_support WHERE result_id=?`).get(r.id).n;
   const comments = q(`SELECT COUNT(*) n FROM result_comments WHERE result_id=?`).get(r.id).n;
   const v = { id: r.id, title: r.title, sector: r.sector, sectorName: S.MINISTRIES.find(m => m.id === r.sector)?.sector,
-    summary: r.summary, state: r.state, stateName: S.STATE_MAP[r.state]?.name, locality: r.locality, localityName: S.localityName(r.locality),
+    summary: r.summary, cost: r.cost, indicator: Econ.IND_NAME[Econ.indicatorOf(r.sector)], state: r.state, stateName: S.STATE_MAP[r.state]?.name, locality: r.locality, localityName: S.localityName(r.locality),
     status: r.status, statusName: STATUS[r.status], author: pu(r.author_id), createdAt: r.created_at, updatedAt: r.updated_at,
     support, comments, iSupport: !!q(`SELECT 1 FROM result_support WHERE result_id=? AND user_id=?`).get(r.id, user.id),
     canDecide: canDecide(r, user), implLevel: r.impl_level, deciders: deciders(r).map(pu), sourceRoom: r.source_room };
   if (full) {
     v.body = r.body;
+    v.budget = { state: Econ.balance(r.state), nation: Econ.balance('nation') };
     v.events = q(`SELECT * FROM result_events WHERE result_id=? ORDER BY id`).all(r.id).map(e => ({ ...e, user: e.user_id ? pu(e.user_id) : null }));
     v.commentList = q(`SELECT * FROM result_comments WHERE result_id=? ORDER BY id`).all(r.id).map(c => ({ id: c.id, body: c.body, at: c.created_at, user: pu(c.user_id) }));
     v.ministry = S.MINISTRIES.find(m => m.id === r.sector)?.name;
@@ -565,15 +653,18 @@ app.get('/api/results/:id', auth, (req, res) => {
   res.json(resultView(r, req.user, true));
 });
 app.post('/api/results', auth, (req, res) => {
-  const { title, sector, summary, body, locality, source_room } = req.body || {};
+  const { sector, locality, source_room } = req.body || {};
   if (limited('result:' + req.user.id, 10, DAY)) return fail(res, 'وصلت حد اليوم من النتائج الجديدة (10)', 429);
-  const t = String(title || '').trim().slice(0, 120), b = String(body || '').trim().slice(0, 8000);
+  const cr = cleanAll(req.user, { t: String(req.body?.title || '').trim().slice(0, 120), b: String(req.body?.body || '').trim().slice(0, 8000), sm: String(req.body?.summary || '').slice(0, 300) });
+  if (cr.error) return fail(res, cr.error);
+  const { t, b, sm: summary } = cr.fields;
+  const cost = Math.max(0, Math.min(100000, Number(req.body?.cost) || 0));
   if (t.length < 5) return fail(res, 'اكتب عنواناً واضحاً للنتيجة، مثل: دراسة محصول القمح في الولاية الشمالية');
   if (b.length < 30) return fail(res, 'اكتب تفاصيل النتيجة: المشكلة، الحل المقترح، والتكلفة أو الأثر المتوقع');
   if (!S.MINISTRIES.find(m => m.id === sector)) return fail(res, 'اختر القطاع');
   const loc = S.localityName(locality) ? locality : req.user.locality;
-  const r = q(`INSERT INTO results (title, sector, summary, body, author_id, state, locality, source_room, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-    .run(t, sector, String(summary || '').slice(0, 300), b, req.user.id, loc.split(':')[0], loc, source_room || null, now(), now());
+  const r = q(`INSERT INTO results (title, sector, summary, body, author_id, state, locality, source_room, created_at, updated_at, cost) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(t, sector, summary, b, req.user.id, loc.split(':')[0], loc, source_room || null, now(), now(), cost || null);
   const row = q(`SELECT * FROM results WHERE id=?`).get(r.lastInsertRowid);
   logEvent(row, req.user, 'created');
   if (source_room && getRoom.get(source_room)) postMessage(source_room, req.user.id, 'result', `نتيجة جديدة: ${t}`, { refId: row.id });
@@ -607,21 +698,31 @@ app.post('/api/results/:id/decide', auth, (req, res) => {
   if (action === 'reject' && n.length < 5) return fail(res, 'اكتب سبب الرفض حتى يستفيد صاحب الفكرة');
   if ((action === 'progress' || action === 'done') && n.length < 5) return fail(res, 'اكتب ما تم إنجازه حتى يتابع المواطنون التنفيذ');
   const level = next === 'approved_state' ? 'state' : next === 'approved_national' ? 'national' : r.impl_level;
+  // الاعتماد يصرف التكلفة من ميزانية الولاية أو الخزينة القومية
+  let cost = r.cost || 0;
+  if (action === 'approve') {
+    if (req.body.cost !== undefined && req.body.cost !== '') cost = Math.max(0, Math.min(100000, Number(req.body.cost) || 0));
+    const sp = Econ.spend(next === 'approved_state' ? r.state : 'nation', cost, r, req.user.id);
+    if (sp.error) return fail(res, sp.error);
+    q(`UPDATE results SET cost=? WHERE id=?`).run(cost || null, r.id);
+  }
   q(`UPDATE results SET status=?, impl_level=?, updated_at=? WHERE id=?`).run(next, level, now(), r.id);
   const row = q(`SELECT * FROM results WHERE id=?`).get(r.id);
   logEvent(row, req.user, action, n);
   notify(r.author_id, { kind: 'result', id: r.id, text: `«${r.title}»: ${STATUS[next]}` });
   deciders(row).forEach(uid => notify(uid, { kind: 'result', id: r.id, text: `طلب مرفوع إليك: ${r.title}` }));
-  if (next === 'approved_state') postMessage(`state:${r.state}`, null, 'result', `✅ الوالي اعتمد النتيجة: ${r.title}`, { refId: r.id });
-  if (next === 'approved_national') postMessage('nation', null, 'result', `✅ المركز اعتمد النتيجة: ${r.title}`, { refId: r.id });
+  if (next === 'approved_state') postMessage(`state:${r.state}`, null, 'result', `✅ الوالي اعتمد النتيجة${cost ? ` وصرف ${Econ.fmt(cost)} مليون جنيه` : ''}: ${r.title}`, { refId: r.id });
+  if (next === 'approved_national') postMessage('nation', null, 'result', `✅ المركز اعتمد النتيجة${cost ? ` وصرف ${Econ.fmt(cost)} مليون جنيه من الخزينة` : ''}: ${r.title}`, { refId: r.id });
   if (action === 'start') postMessage(r.impl_level === 'national' || r.status === 'approved_national' ? 'nation' : `state:${r.state}`, null, 'result', `🛠 بدأ تنفيذ: ${r.title}`, { refId: r.id });
+  if (action === 'done') { const g = Econ.onImplemented({ ...r, cost }); postMessage(`state:${r.state}`, null, 'system', `📈 ارتفع مؤشر ${g.name} في ولاية ${S.STATE_MAP[r.state].name} بـ ${g.gain} نقاط بعد تنفيذ: ${r.title}`); }
   if (action === 'done') { postMessage(`loc:${r.locality}`, null, 'result', `🎉 تم تنفيذ: ${r.title}`, { refId: r.id }); postMessage('nation', null, 'result', `🎉 تم تنفيذ نتيجة من محلية ${S.localityName(r.locality)}: ${r.title}`, { refId: r.id }); }
   if (next === 'at_center') postMessage('nation', null, 'result', `ولاية ${S.STATE_MAP[r.state].name} تطلب دعم المركز: ${r.title}`, { refId: r.id });
   res.json(resultView(row, req.user, true));
 });
 app.post('/api/results/:id/comment', auth, (req, res) => {
-  const b = String(req.body?.body || '').trim().slice(0, 1500);
+  let b = String(req.body?.body || '').trim().slice(0, 1500);
   if (b.length < 2) return fail(res, 'اكتب رأيك');
+  const cc = clean(req.user, b); if (cc.error) return fail(res, cc.error); b = cc.text;
   if (!q(`SELECT 1 FROM results WHERE id=?`).get(req.params.id)) return fail(res, 'النتيجة غير موجودة', 404);
   q(`INSERT INTO result_comments (result_id, user_id, body, created_at) VALUES (?,?,?,?)`).run(req.params.id, req.user.id, b, now());
   res.json(resultView(q(`SELECT * FROM results WHERE id=?`).get(req.params.id), req.user, true));
@@ -724,9 +825,10 @@ io.on('connection', (socket) => {
     const err = room ? canPost(room, u) : 'القاعة غير موجودة'; if (err) return ack(cb, { error: err });
     const text = String(body || '').trim().slice(0, 2000); if (!text) return ack(cb, { error: 'الرسالة فارغة' });
     if (limited('msg:' + uid, 12, 15e3)) return ack(cb, { error: 'تمهّل قليلاً، رسائل كثيرة في وقت قصير' });
-    const m = postMessage(roomId, uid, 'text', text);
-    if (room.kind === 'dm') { const other = room.id.split(':').slice(1).map(Number).find(x => x !== uid); notify(other, { kind: 'dm', room: room.id, text: `${u.display_name}: ${text.slice(0, 60)}` }); }
-    ack(cb, { ok: true, msg: m });
+    const cm = clean(u, text); if (cm.error) return ack(cb, { error: cm.error });
+    const m = postMessage(roomId, uid, 'text', cm.text);
+    if (room.kind === 'dm') { const other = room.id.split(':').slice(1).map(Number).find(x => x !== uid); notify(other, { kind: 'dm', room: room.id, text: `${u.display_name}: ${cm.text.slice(0, 60)}` }); }
+    ack(cb, { ok: true, msg: m, notice: cm.masked ? 'أخفينا كلمات مسيئة من رسالتك' : undefined });
   });
 
   // --- طلب مكالمة ثنائية ---
@@ -763,6 +865,7 @@ io.on('connection', (socket) => {
     const err = room ? canPost(room, u) : 'القاعة غير موجودة'; if (err) return ack(cb, { error: err });
     const existing = [...calls.values()].find(x => x.roomId === roomId);
     if (existing) return ack(cb, { callId: existing.id });
+    const ct = clean(u, String(title || '')); if (ct.error) return ack(cb, { error: ct.error }); title = ct.text;
     const c = { id: crypto.randomBytes(6).toString('hex'), kind: 'room', title: String(title || room.name).slice(0, 80) || room.name, roomId, hostId: uid,
       speakers: new Set(), listeners: new Set(), consent: new Set(), muted: new Set(), invited: new Set(), createdAt: now() };
     calls.set(c.id, c);
@@ -859,7 +962,9 @@ app.post('/api/laws', auth, (req, res) => {
   const { level, scope, title, body } = req.body || {};
   if (!validScope(level, scope)) return fail(res, 'جهة الإصدار غير صحيحة');
   if (!canLegislate(req.user, level, scope)) return fail(res, level === 'nation' ? 'القوانين القومية يصدرها رئيس الدولة أو رئيس الوزراء' : level === 'state' ? 'لوائح الولاية يصدرها واليها' : 'أوامر المحلية يصدرها معتمدها أو والي الولاية', 403);
-  const t = String(title || '').trim().slice(0, 140), b = String(body || '').trim().slice(0, 12000);
+  const cl = cleanAll(req.user, { t: String(title || '').trim().slice(0, 140), b: String(body || '').trim().slice(0, 12000) });
+  if (cl.error) return fail(res, cl.error);
+  const { t, b } = cl.fields;
   if (t.length < 5) return fail(res, 'اكتب عنواناً واضحاً، مثل: لائحة تنظيم الأسواق الأسبوعية');
   if (b.length < 20) return fail(res, 'اكتب نص اللائحة ومواده');
   const year = new Date().getFullYear();
@@ -881,8 +986,123 @@ app.post('/api/laws/:id/repeal', auth, (req, res) => {
   res.json(lawView(q(`SELECT * FROM laws WHERE id=?`).get(l.id), req.user));
 });
 
+// ---------- الميزانية ومؤشرات التنمية ----------
+const canTransfer = (user) => !!user.is_admin || ['president', 'pm', 'minister:finance'].includes(userOffice(user.id)?.id);
+app.get('/api/economy', auth, (req, res) => {
+  const states = S.STATES.map(s => Econ.stateSummary(s.id)).sort((a, b) => b.index - a.index);
+  res.json({ nation: Econ.nationSummary(), states, canTransfer: canTransfer(req.user), indicators: Econ.INDICATORS });
+});
+app.get('/api/economy/:scope', auth, (req, res) => {
+  const scope = req.params.scope;
+  if (scope !== 'nation' && !S.STATE_MAP[scope]) return fail(res, 'غير موجود', 404);
+  const summary = scope === 'nation' ? Econ.nationSummary() : Econ.stateSummary(scope);
+  res.json({ ...summary, ledger: Econ.ledger(scope, 20).map(t => ({ ...t, user: t.user_id ? pu(t.user_id) : null })), canTransfer: canTransfer(req.user) });
+});
+app.post('/api/economy/transfer', auth, (req, res) => {
+  if (!canTransfer(req.user)) return fail(res, 'الدعم الاتحادي يقرره وزير المالية أو رئيس الوزراء أو رئيس الدولة', 403);
+  const note = clean(req.user, String(req.body?.note || '').slice(0, 200)); if (note.error) return fail(res, note.error);
+  const r = Econ.transfer(req.body?.state, Number(req.body?.amount), note.text, req.user.id);
+  if (r.error) return fail(res, r.error);
+  postMessage(`state:${req.body.state}`, null, 'system', `🏦 وصل دعم اتحادي لولاية ${S.STATE_MAP[req.body.state].name}: ${Econ.fmt(Number(req.body.amount))} مليون جنيه${note.text ? ' — ' + note.text : ''}`);
+  const w = officeHolder(`wali:${req.body.state}`); if (w) notify(w, { kind: 'budget', text: `وصل دعم اتحادي لولايتك: ${Econ.fmt(Number(req.body.amount))} مليون جنيه` });
+  res.json(Econ.stateSummary(req.body.state));
+});
+
+// ---------- الترتيب الأسبوعي والخريطة ----------
+function weeklyScores() {
+  const since = now() - 7 * DAY;
+  const score = {};
+  const add = (rows, w) => rows.forEach(r => { if (r.loc) score[r.loc] = (score[r.loc] || 0) + r.n * w; });
+  add(q(`SELECT u.locality loc, COUNT(*) n FROM messages m JOIN users u ON u.id=m.user_id WHERE m.created_at>? AND m.kind IN ('text','voice') AND m.deleted=0 GROUP BY u.locality`).all(since), 1);
+  add(q(`SELECT u.locality loc, COUNT(*) n FROM result_comments c JOIN users u ON u.id=c.user_id WHERE c.created_at>? GROUP BY u.locality`).all(since), 1);
+  add(q(`SELECT locality loc, COUNT(*) n FROM results WHERE created_at>? GROUP BY locality`).all(since), 5);
+  add(q(`SELECT locality loc, COUNT(*) n FROM results WHERE status='implemented' AND updated_at>? GROUP BY locality`).all(since), 20);
+  add(q(`SELECT locality loc, COUNT(*) n FROM users WHERE created_at>? AND deleted=0 GROUP BY locality`).all(since), 3);
+  return score;
+}
+app.get('/api/ranks', auth, (req, res) => {
+  const sc = weeklyScores();
+  const locs = Object.entries(sc).map(([id, v]) => ({ id, name: S.localityName(id), state: id.split(':')[0], stateName: S.STATE_MAP[id.split(':')[0]]?.name, score: Math.round(v) }))
+    .filter(l => l.name).sort((a, b) => b.score - a.score);
+  const states = S.STATES.map(s => {
+    const e = Econ.stateSummary(s.id);
+    return { id: s.id, name: s.name, score: Math.round(Object.entries(sc).filter(([k]) => k.startsWith(s.id + ':')).reduce((a, [, v]) => a + v, 0)), index: e.index,
+      users: q(`SELECT COUNT(*) n FROM users WHERE state=? AND deleted=0`).get(s.id).n, done: q(`SELECT COUNT(*) n FROM results WHERE state=? AND status='implemented'`).get(s.id).n, balance: e.balance };
+  });
+  const myRank = locs.findIndex(l => l.id === req.user.locality);
+  res.json({ localities: locs.slice(0, 20), states, mine: { locality: req.user.locality, name: S.localityName(req.user.locality), rank: myRank >= 0 ? myRank + 1 : null, score: Math.round(sc[req.user.locality] || 0) } });
+});
+
+// ---------- الاستطلاعات ----------
+function pollEligible(room, user) {
+  if (room.kind === 'nation') return true;
+  if (room.kind === 'state') return user.state === room.scope;
+  if (room.kind === 'locality') return user.locality === room.scope;
+  return !!isMember.get(room.id, user.id);
+}
+function pollView(p, user) {
+  const room = getRoom.get(p.room_id);
+  const options = JSON.parse(p.options);
+  const counts = options.map(() => 0);
+  q(`SELECT option, COUNT(*) n FROM poll_votes WHERE poll_id=? GROUP BY option`).all(p.id).forEach(r => { if (counts[r.option] !== undefined) counts[r.option] = r.n; });
+  const mine = q(`SELECT option FROM poll_votes WHERE poll_id=? AND user_id=?`).get(p.id, user.id);
+  return { id: p.id, room: p.room_id, question: p.question, options, counts, total: counts.reduce((a, b) => a + b, 0), myVote: mine ? mine.option : null,
+    closed: now() > p.closes_at, closesAt: p.closes_at, creator: pu(p.creator_id), canVote: room ? pollEligible(room, user) : false,
+    who: room?.kind === 'locality' ? `مواطنو محلية ${S.localityName(room.scope)}` : room?.kind === 'state' ? `مواطنو ولاية ${S.STATE_MAP[room.scope]?.name}` : room?.kind === 'nation' ? 'كل الأعضاء' : 'أعضاء المجموعة' };
+}
+app.post('/api/polls', auth, (req, res) => {
+  const room = getRoom.get(req.body?.room_id);
+  if (!room || room.kind === 'dm') return fail(res, 'الاستطلاع في الساحات والمجموعات');
+  if (!isModerator(room, req.user)) return fail(res, room.kind === 'group' ? 'الاستطلاع لقائد المجموعة' : 'الاستطلاع لصاحب المنصب الذي يدير الساحة', 403);
+  const opts = (Array.isArray(req.body.options) ? req.body.options : []).map(o => String(o).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
+  const cl = cleanAll(req.user, { qn: String(req.body.question || '').trim().slice(0, 200), ...Object.fromEntries(opts.map((o, i) => ['o' + i, o])) });
+  if (cl.error) return fail(res, cl.error);
+  if (cl.fields.qn.length < 5) return fail(res, 'اكتب السؤال');
+  if (opts.length < 2) return fail(res, 'اكتب خيارين على الأقل');
+  const hours = Math.min(168, Math.max(1, Number(req.body.hours) || 24));
+  const r = q(`INSERT INTO polls (room_id, creator_id, question, options, closes_at, created_at) VALUES (?,?,?,?,?,?)`)
+    .run(room.id, req.user.id, cl.fields.qn, JSON.stringify(opts.map((_, i) => cl.fields['o' + i])), now() + hours * HOUR, now());
+  postMessage(room.id, req.user.id, 'poll', cl.fields.qn, { refId: r.lastInsertRowid });
+  res.json(pollView(q(`SELECT * FROM polls WHERE id=?`).get(r.lastInsertRowid), req.user));
+});
+app.get('/api/polls/:id', auth, (req, res) => {
+  const p = q(`SELECT * FROM polls WHERE id=?`).get(req.params.id); if (!p) return fail(res, 'الاستطلاع غير موجود', 404);
+  if (!canAccessRoom(getRoom.get(p.room_id), req.user)) return fail(res, 'غير متاح', 403);
+  res.json(pollView(p, req.user));
+});
+app.post('/api/polls/:id/vote', auth, (req, res) => {
+  const p = q(`SELECT * FROM polls WHERE id=?`).get(req.params.id); if (!p) return fail(res, 'الاستطلاع غير موجود', 404);
+  if (now() > p.closes_at) return fail(res, 'أُغلق الاستطلاع');
+  const room = getRoom.get(p.room_id);
+  if (!room || !pollEligible(room, req.user)) return fail(res, 'التصويت هنا لأهل هذه المنطقة أو المجموعة فقط');
+  const opt = Number(req.body?.option);
+  if (!(opt >= 0 && opt < JSON.parse(p.options).length)) return fail(res, 'اختر خياراً');
+  q(`INSERT INTO poll_votes VALUES (?,?,?) ON CONFLICT(poll_id, user_id) DO UPDATE SET option=excluded.option`).run(p.id, req.user.id, opt);
+  io.to(`room:${p.room_id}`).emit('poll:update', { id: p.id });
+  res.json(pollView(p, req.user));
+});
+
+// ---------- أدوات المشرف: الكلمات والحسابات المشبوهة ----------
+app.get('/api/admin/words', auth, adminOnly, (req, res) => res.json({ custom: q(`SELECT word, level FROM banned_words ORDER BY created_at DESC`).all(), defaults: { block: Mod.DEFAULT_WORDS.block.length, mask: Mod.DEFAULT_WORDS.mask.length },
+  strikes: q(`SELECT s.user_id, COUNT(*) n, MAX(s.created_at) last FROM mod_strikes s WHERE s.created_at>? GROUP BY s.user_id ORDER BY n DESC LIMIT 10`).all(now() - 7 * DAY).map(r => ({ user: pu(r.user_id), n: r.n, last: r.last })) }));
+app.post('/api/admin/words', auth, adminOnly, (req, res) => {
+  const w = Mod.norm(String(req.body?.word || '').trim()).slice(0, 40);
+  if (w.length < 2) return fail(res, 'اكتب الكلمة');
+  if (req.body.remove) q(`DELETE FROM banned_words WHERE word=?`).run(w);
+  else q(`INSERT OR REPLACE INTO banned_words VALUES (?,?,?)`).run(w, req.body.level === 'block' ? 'block' : 'mask', now());
+  Mod.reload(); res.json({ ok: true });
+});
+app.get('/api/admin/suspicious', auth, adminOnly, (req, res) => {
+  const sameDevice = q(`SELECT device_id, COUNT(*) n, GROUP_CONCAT(id) ids FROM users WHERE device_id IS NOT NULL AND deleted=0 GROUP BY device_id HAVING n>1 ORDER BY n DESC LIMIT 20`).all()
+    .map(r => ({ count: r.n, users: r.ids.split(',').map(Number).map(pu) }));
+  const votes = q(`SELECT election_id, device_id, COUNT(*) n, GROUP_CONCAT(voter_id) ids FROM votes WHERE device_id IS NOT NULL GROUP BY election_id, device_id HAVING n>1 ORDER BY n DESC LIMIT 20`).all()
+    .map(r => { const e = q(`SELECT office_id, status FROM elections WHERE id=?`).get(r.election_id); return { office: S.OFFICE_MAP[e.office_id]?.title, status: e.status, count: r.n, voters: r.ids.split(',').map(Number).map(pu) }; });
+  res.json({ sameDevice, votes });
+});
+app.get('/api/status', (req, res) => res.json({ turn: hasTurn() }));
+
 // ---------- الكمساري: محرك داخلي يقرأ بيانات التطبيق ----------
-const kumsariCtx = { q, pu, S, officeHolder, userOffice, online, calls: () => calls, STATUS, deciders, lawView, isPublic: (c) => isPublic(c) };
+const kumsariCtx = { q, pu, S, officeHolder, userOffice, online, calls: () => calls, STATUS, deciders, lawView, isPublic: (c) => isPublic(c), Econ, weeklyScores, eligibility };
 app.post('/api/kumsari/ask', auth, (req, res) => {
   if (limited('kq:' + req.user.id, 40, 60e3)) return fail(res, 'أسئلة كثيرة في دقيقة، تمهّل قليلاً', 429);
   try { res.json(Kumsari.ask(kumsariCtx, req.user, String(req.body?.q || ''))); }

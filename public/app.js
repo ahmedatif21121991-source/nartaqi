@@ -37,12 +37,15 @@
   const App = window.App = { views: {}, me: null, meta: null, socket: null, inbox: 0, live: [], room: null, callSheetMin: false };
   App.toast = (text, ms = 3500) => { const el = document.createElement('div'); el.className = 'toast'; el.textContent = text; $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms); };
 
+  const deviceId = () => { let d = store.get('device'); if (!d) { d = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()); store.set('device', d); } return d; };
   async function api(path, opts = {}) {
-    const headers = { 'x-token': store.get('token') || '' };
+    const headers = { 'x-token': store.get('token') || '', 'x-device': deviceId() };
     let body = opts.body;
     if (body && !(body instanceof Blob)) { headers['content-type'] = 'application/json'; body = JSON.stringify(body); }
     if (body instanceof Blob) headers['content-type'] = body.type || 'audio/webm';
-    const res = await fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers, body });
+    let res;
+    try { res = await fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers, body }); }
+    catch { throw new Error('لا يوجد اتصال بالإنترنت الآن. حاول عندما يرجع النت'); }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && path !== '/api/login') { store.set('token', null); App.me = null; renderAuth(); throw new Error(data.error || 'سجّل الدخول'); }
     if (!res.ok) throw new Error(data.error || 'حدث خطأ، حاول مرة أخرى');
@@ -51,8 +54,9 @@
   const post = (p, b = {}) => api(p, { method: 'POST', body: b });
 
   // ======================= الدخول والتسجيل =======================
-  function renderAuth(mode = 'login') {
+  function renderAuth(mode = App.invite ? 'register' : 'login') {
     const states = App.meta.states;
+    const inv = App.invite;
     $('#app').innerHTML = `
     <div class="auth">
       <div class="auth-hero">
@@ -66,6 +70,7 @@
           <button type="button" data-mode="login" aria-pressed="${mode === 'login'}">دخول</button>
           <button type="button" data-mode="register" aria-pressed="${mode === 'register'}">حساب جديد</button>
         </div>
+        ${mode === 'register' && inv ? `<div class="ktips" style="margin-bottom:14px"><b>${esc(inv.name)} دعاك إلى شمارات</b>اخترنا لك محلية ${esc(inv.localityName)}، ولاية ${esc(inv.stateName)}. غيّرها إن كنت من محلية أخرى.</div>` : ''}
         ${mode === 'register' ? `
         <label class="field"><span>اسمك كما يظهر للأعضاء</span><input type="text" name="display_name" autocomplete="name" required maxlength="40" placeholder="مثال: أحمد عاطف"></label>` : ''}
         <label class="field"><span>اسم المستخدم</span><input type="text" name="username" autocomplete="username" required dir="ltr" placeholder="ahmed_atif"></label>
@@ -84,12 +89,16 @@
       const s = states.find(x => x.id === stSel.value); const ls = $('select[name=locality]');
       ls.disabled = !s; ls.innerHTML = s ? `<option value="">اختر المحلية</option>` + s.localities.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('') : '<option value="">اختر الولاية أولاً</option>';
     };
+    if (stSel && inv) { stSel.value = inv.state; stSel.onchange(); $('select[name=locality]').value = inv.locality; }
     $('#authForm').onsubmit = async (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
+      if (mode === 'register' && inv) fd.ref = inv.code;
       try {
         const r = await post(mode === 'login' ? '/api/login' : '/api/register', fd);
-        store.set('token', r.token); App.me = r.user; start();
+        store.set('token', r.token); App.me = r.user; App.invite = null; store.set('ref', null);
+        if (location.pathname !== '/') history.replaceState(null, '', '/');
+        start();
       } catch (err) { $('#authErr').textContent = err.message; }
     };
   }
@@ -172,6 +181,7 @@
       </button>`;
     page(`
       ${installBannerHtml()}${pushCardHtml()}
+      <button class="ranks-card" onclick="location.hash='#/ranks'"><span class="rc-icon">🏆</span><span style="flex:1"><b>ترتيب الأسبوع وخريطة السودان</b><span class="small" style="display:block">أي محلية أنشط؟ وأي ولاية أعلى في التنمية؟</span></span>${ICON.chev}</button>
       <div class="section-title"><h2>ساحاتك</h2><button class="btn sm quiet" id="browseBtn">ساحات الولايات الأخرى</button></div>
       ${d.squares.slice().reverse().map(sq).join('')}
       <div class="section-title"><h2>مجموعاتك ومحادثاتك</h2><button class="btn sm" id="newGroup">مجموعة جديدة</button></div>
@@ -247,6 +257,9 @@
     $('#msgs').innerHTML = msgs.length ? msgs.map(msgHtml).join('') : `<div class="msg-system">ابدأ النقاش — اكتب رأيك أو سجّل رسالة صوتية</div>`;
     scrollBottom();
     $('#msgs').onclick = onMsgClick;
+    App.hydratePolls && App.hydratePolls($('#msgs'));
+    // رسائل محفوظة لم تُرسل بعد لهذه الساحة
+    outbox.get().filter(it => it.room === id).forEach(it => $('#msgs').insertAdjacentHTML('beforeend', `<div class="msg me pending"><div class="bubble">${esc(it.body)}<span class="time">⏳ تُرسل عند رجوع النت</span></div></div>`));
   }
   function renderCallBar() {
     const room = App.room; if (!room || !$('#callBar')) return;
@@ -278,9 +291,25 @@
     $('#sendBtn').onclick = sendText;
     $('#recBtn').onclick = startRecording;
   }
+  // صندوق الصادر: إذا انقطع النت تُحفظ الرسالة وتُرسل وحدها عند رجوعه
+  const outbox = { get() { try { return JSON.parse(store.get('outbox') || '[]'); } catch { return []; } }, set(v) { store.set('outbox', JSON.stringify(v)); } };
+  function emitMsg(room, body, cb) {
+    App.socket.emit('msg:send', { room, body }, (r) => { if (r?.error) App.toast(r.error, 6000); else if (r?.notice) App.toast(r.notice); cb && cb(r); });
+  }
+  function flushOutbox() {
+    const items = outbox.get(); if (!items.length || !App.socket?.connected) return;
+    outbox.set([]);
+    items.forEach(it => emitMsg(it.room, it.body));
+    document.querySelectorAll('.msg.pending').forEach(el => el.remove());
+    App.toast(items.length === 1 ? 'أُرسلت رسالتك المحفوظة' : `أُرسلت ${items.length} رسائل محفوظة`);
+  }
   function sendText() {
     const inp = $('#msgInput'); const body = inp.value.trim(); if (!body) return;
-    App.socket.emit('msg:send', { room: App.room.id, body }, (r) => { if (r?.error) App.toast(r.error); });
+    if (!App.socket.connected || !navigator.onLine) {
+      outbox.set([...outbox.get(), { room: App.room.id, body, at: Date.now() }]);
+      $('#msgs').insertAdjacentHTML('beforeend', `<div class="msg me pending"><div class="bubble">${esc(body)}<span class="time">⏳ تُرسل عند رجوع النت</span></div></div>`);
+      scrollBottom();
+    } else emitMsg(App.room.id, body);
     inp.value = ''; inp.oninput();
   }
   // تسجيل رسالة صوتية
@@ -289,7 +318,8 @@
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { App.toast('اسمح للتطبيق باستخدام الميكروفون لتسجيل رسالة صوتية'); return; }
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
-    const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    // 24 كيلوبت في الثانية: صوت واضح بحجم صغير يناسب باقات الجوال
+    const mr = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 24000 });
     const chunks = []; const t0 = Date.now();
     rec = { mr, stream, cancel: false };
     mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -311,6 +341,7 @@
   }
   function msgHtml(m) {
     if (m.kind === 'system') return `<div class="msg-system" data-id="${m.id}">${esc(m.body)}</div>`;
+    if (m.kind === 'poll') return `<div class="poll" data-poll="${m.refId}" data-id="${m.id}"><div class="small muted">📊 استطلاع من ${esc(m.user?.name || '')}</div><b>${esc(m.body || '')}</b><div class="poll-body"></div></div>`;
     if (m.kind === 'result') return `<button class="msg-result" data-result="${m.refId}" data-id="${m.id}">${ICON.results}<span style="flex:1"><b>${esc(m.body)}</b><br><span class="small muted">اضغط لقراءة النتيجة والتعليق عليها</span></span></button>`;
     const mine = m.user?.id === App.me.id;
     const canDel = mine || App.room?.canModerate;
@@ -331,6 +362,7 @@
   function roomMenu(room) {
     const items = [];
     if (room.kind !== 'dm') items.push(['result', 'اكتب نتيجة من هذا النقاش']);
+    if (room.kind !== 'dm' && room.canModerate) items.push(['poll', '📊 استطلاع جديد']);
     if (room.kind === 'group' && room.isMember && (room.isOpen || room.ownerId === App.me.id)) items.push(['invite', 'ادعُ عضواً إلى المجموعة']);
     if (room.kind === 'group' || room.kind === 'dm') items.push(['members', `الأعضاء (${room.memberCount})`]);
     if (room.canModerate && room.kind !== 'dm') items.push([room.locked ? 'unlock' : 'lock', room.locked ? 'افتح الكتابة في الساحة' : 'أوقف الكتابة مؤقتاً'], ['unpin', 'ألغِ تثبيت الرسالة']);
@@ -339,7 +371,8 @@
       root.onclick = async (e) => {
         const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
         try {
-          if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
+          if (a === 'poll') { closeModal(); App.pollForm(room); }
+          else if (a === 'result') { closeModal(); resultForm({ source_room: room.id, locality: room.kind === 'locality' ? room.scope : undefined }); }
           else if (a === 'invite') pickPlayer('ادعُ عضواً', async (u) => { await post(`/api/groups/${encodeURIComponent(room.id)}/invite`, { user_id: u.id }); App.toast(`أُضيف ${u.name} إلى المجموعة`); });
           else if (a === 'members') modal('الأعضاء', `<div class="list">${room.members.map(m => `<div class="row">${av(m)}<span class="grow"><span class="title">${esc(m.name)}</span><span class="sub">${m.office ? esc(m.office.title) : 'مواطن، ' + esc(m.localityName)}</span></span></div>`).join('')}</div>`);
           else if (a === 'leave') { await post(`/api/groups/${encodeURIComponent(room.id)}/leave`); closeModal(); go('rooms'); }
@@ -496,6 +529,7 @@
         <label class="field"><span>العنوان</span><input type="text" name="title" required maxlength="120" placeholder="مثال: دراسة زراعة القمح الشتوي في محلية مروي"></label>
         <label class="field"><span>القطاع — يحدد الوزارة المختصة إن رُفعت للمركز</span><select name="sector" required>${App.meta.ministries.map(m => `<option value="${m.id}" ${m.id === 'agriculture' ? 'selected' : ''}>${esc(m.sector)} — وزارة ${esc(m.name)}</option>`).join('')}</select></label>
         <label class="field"><span>المحلية التي صدرت منها</span><select name="locality">${myState.localities.map(l => `<option value="${l.id}" ${l.id === (pre.locality || me.locality) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>التكلفة التقديرية بالمليون جنيه (اختياري)</span><input type="number" name="cost" min="0" step="0.5" inputmode="decimal" placeholder="مثال: 120"></label>
         <label class="field"><span>ملخص في سطر</span><input type="text" name="summary" maxlength="300" placeholder="الفكرة باختصار"></label>
         <label class="field"><span>التفاصيل</span><textarea name="body" required rows="8" placeholder="المشكلة:&#10;الحل المقترح:&#10;ما نحتاجه (تمويل، معدات، قرار):&#10;الأثر المتوقع على اقتصاد المنطقة:"></textarea></label>
         <div id="kTips"></div>
@@ -546,6 +580,7 @@
       ${trackHtml(r, r.events)}
       ${whoDecides ? `<p class="small muted" style="margin:0 0 12px">${implStage ? '' : 'القرار الآن عند '}${whoDecides}${r.deciders.length ? `: <b>${r.deciders.map(d => esc(d.name)).join('، ')}</b>` : ' — المنصب شاغر، فينتقل القرار للمستوى الأعلى'}</p>` : ''}
       ${r.summary ? `<p style="font-weight:500">${esc(r.summary)}</p>` : ''}
+      <div class="cost-row"><span>💰 التكلفة: <b>${r.cost ? fmtNum(r.cost) + ' مليون جنيه' : 'غير محددة'}</b></span><span>📈 يرفع مؤشر: <b>${esc(r.indicator || '')}</b></span></div>
       <div class="result-body">${esc(r.body)}</div>
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn ${r.iSupport ? '' : 'ghost'}" id="supBtn">${r.iSupport ? '✓ أؤيد' : 'أؤيد هذه النتيجة'} (${r.support})</button>
@@ -556,6 +591,7 @@
       </div>
       ${r.canDecide ? `<div class="decide"><h3>${implStage ? 'متابعة التنفيذ بيدك' : 'القرار بيدك'}</h3>
         <p class="small" style="margin:0 0 10px;color:#B9C7CE">${implStage ? 'اكتب للمواطنين ما تم على أرض الواقع: الميزانية، المقاول، نسبة الإنجاز. كل تحديث يظهر في مسار النتيجة.' : r.status === 'at_wali' ? 'إن استطاعت الولاية تنفيذها اعتمدها. وإن احتاجت تمويلاً أو قراراً قومياً ارفعها للمركز.' : r.status === 'at_mutamad' ? 'ارفعها للوالي إن كانت مفيدة للمحلية، أو ارفضها مع ذكر السبب.' : 'المركز يساعد الولاية حين تعجز عن التنفيذ وحدها.'}</p>
+        ${['at_wali', 'at_center'].includes(r.status) ? `<label class="field" style="margin-bottom:10px"><span style="color:#B9C7CE">التكلفة المعتمدة بالمليون جنيه — ${r.status === 'at_wali' ? `رصيد الولاية ${fmtNum(r.budget.state)}` : `الخزينة القومية ${fmtNum(r.budget.nation)}`} مليون</span><input type="number" id="decCost" min="0" step="0.5" value="${r.cost || ''}" placeholder="0 إن لم تحتج صرفاً" style="background:var(--night-2);border-color:#35505F;color:#fff"></label>` : ''}
         <textarea id="decNote" placeholder="${implStage ? 'ما الذي أُنجز؟ (مطلوب للتحديث وإعلان الاكتمال)' : 'ملاحظتك أو سبب القرار (مطلوب عند الرفض)'}"></textarea>
         <div class="acts">${acts.map(([a, t, c]) => `<button class="${c} sm" data-dec="${a}">${t}</button>`).join('')}</div></div>` : ''}
       <div class="section-title"><h3>مسار القرار والتنفيذ</h3></div>
@@ -570,7 +606,7 @@
     $('#kRes').onclick = () => { App.kPrefill = `أين وصلت النتيجة رقم ${r.id}`; go('kumsari'); };
     $('#repRes') && ($('#repRes').onclick = () => reportModal('result', r.id));
     main().querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
-      try { await post(`/api/results/${id}/decide`, { action: b.dataset.dec, note: $('#decNote').value }); refreshMe(); viewResult(id); }
+      try { await post(`/api/results/${id}/decide`, { action: b.dataset.dec, note: $('#decNote').value, cost: $('#decCost')?.value }); refreshMe(); viewResult(id); }
       catch (e) { App.toast(e.message); }
     });
     $('#cForm').onsubmit = async (e) => { e.preventDefault(); try { await post(`/api/results/${id}/comment`, { body: e.target.body.value }); viewResult(id); } catch (err) { App.toast(err.message); } };
@@ -610,6 +646,7 @@
       <div class="grid2">${head(pres)}${head(pm)}</div>
       <div class="section-title"><h3>مجلس الوزراء</h3></div>
       <div class="list">${ministers.map(h => seat(h)).join('')}</div>
+      <div id="econNation"></div>
       <div class="section-title"><h3>القوانين القومية</h3><span id="natLawBtn"></span></div>
       <div id="natLaws"><p class="muted">جارِ التحميل…</p></div>
       <div class="section-title"><h3>الولايات الثماني عشرة</h3></div>
@@ -620,6 +657,7 @@
     main().onclick = (e) => { const s = e.target.closest('[data-state]'); if (s) go('gov', 'state', s.dataset.state); };
     $('#elBtn').onclick = () => go('elections');
     loadLaws({ level: 'nation', scope: 'nation' }, $('#natLaws'), $('#natLawBtn'), 'nation', 'nation');
+    App.renderEconomy && App.renderEconomy('nation', $('#econNation'));
   }
   async function viewState(sid) {
     loading();
@@ -630,6 +668,7 @@
       <div class="section-title"><h2>ولاية ${esc(s.name)}</h2><span class="small muted">العاصمة ${esc(s.capital)}، ${s.citizens} مواطن</span></div>
       <div class="list" style="margin-bottom:8px">${seat(s.wali)}</div>
       <button class="btn sm quiet" data-goroom="state:${s.id}">ادخل ساحة الولاية</button>
+      <div id="econState"></div>
       <div class="section-title"><h3>لوائح الولاية وأوامر المحليات</h3><span id="stLawBtn"></span></div>
       <div id="stLaws"><p class="muted">جارِ التحميل…</p></div>
       <div class="section-title"><h3>المحليات ومعتمدوها</h3></div>
@@ -639,6 +678,7 @@
     bindPeople(main().firstElementChild, users);
     main().onclick = (e) => { const g = e.target.closest('[data-goroom]'); if (g) go('room', g.dataset.goroom); };
     loadLaws({ state: s.id }, $('#stLaws'), $('#stLawBtn'), 'state', s.id, s);
+    App.renderEconomy && App.renderEconomy(s.id, $('#econState'));
   }
   App.viewGov = viewGov;
 
@@ -855,6 +895,11 @@
         <div class="row"><span class="grow"><span class="sub">المحلية</span><span class="title">${esc(m.localityName)}</span></span></div>
         ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مشرف التطبيق — يحسم القرارات حين تكون كل المناصب شاغرة، ويستطيع إنهاء الاقتراع</span></span></div>' : ''}
       </div>
+      ${App.inviteInfo ? `<div class="invite-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>ادعُ أهل محليتك</b>${m.ambassador ? '<span class="stamp nation">سفير المحلية</span>' : ''}</div>
+        <p class="small" style="margin:6px 0 10px">من يسجّل من رابطك يدخل محلية ${esc(m.localityName)} مباشرة. دعوت ${App.inviteInfo.count} ${App.inviteInfo.count >= 5 ? '' : `— بخمس دعوات تصير «سفير المحلية»`}</p>
+        <div class="invite-link" dir="ltr">${esc(location.origin + '/join/' + App.inviteInfo.code)}</div>
+        <div style="display:flex;gap:8px;margin-top:10px"><button class="btn sm gum" id="invShare">شارك الرابط</button><button class="btn sm quiet" id="invCopy">انسخ</button></div></div>` : ''}
+      ${App.elig ? `<div class="list" style="margin-top:12px"><div class="row"><span class="grow"><span class="sub">المشاركة في الانتخابات</span><span class="title">${App.elig.canVote ? '✓ تقدر تصوّت' : '✗ التصويت: يلزم أن ' + App.elig.needVote.join('، وأن ')}</span><span class="title" style="margin-top:4px">${App.elig.canRun ? '✓ تقدر تترشح' : '✗ الترشح: يلزم أن ' + App.elig.needRun.join('، وأن ')}</span></span></div></div>` : ''}
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn quiet" onclick="location.hash='#/results/mine'">نتائجي</button>${!isStandalone() && App.installEvt ? '<button class="btn gum" id="installBtn">ثبّت التطبيق على جوالك</button>' : ''}<button class="btn ghost" id="logout">تسجيل الخروج</button></div>
       <div class="section-title"><h3>تغيير كلمة المرور</h3></div>
       <form id="pwForm" class="list" style="padding:14px">
@@ -865,11 +910,15 @@
       <div class="section-title"><h3>الإشعارات والخصوصية</h3></div>
       <div class="list">
         <div class="row"><span class="grow"><span class="title">إشعارات الجوال</span><span class="sub">${!pushSupported() ? 'غير مدعومة في هذا المتصفح' : Notification.permission === 'granted' ? 'مفعّلة' : Notification.permission === 'denied' ? 'مرفوضة — فعّلها من إعدادات المتصفح' : 'غير مفعّلة'}</span></span>${pushSupported() && Notification.permission === 'default' ? '<button class="btn sm gum" id="pushBtn">فعّل</button>' : ''}</div>
+        <label class="row"><span class="grow"><span class="title">وضع توفير البيانات</span><span class="sub">يوقف تحميل الخطوط والرسائل الصوتية تلقائياً</span></span><input type="checkbox" id="saverT" ${store.get('saver') ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--nile)"></label>
         <a class="row" href="/privacy" target="_blank" style="text-decoration:none;color:inherit"><span class="grow">سياسة الخصوصية</span>${ICON.chev}</a>
         <a class="row" href="/terms" target="_blank" style="text-decoration:none;color:inherit"><span class="grow">شروط الاستخدام</span>${ICON.chev}</a>
         <button class="row" id="delAcc"><span class="grow" style="color:var(--karkade)">حذف حسابي نهائياً</span>${ICON.chev}</button>
       </div>
       ${m.isAdmin ? '<div id="adminBox"></div>' : ''}`);
+    $('#saverT').onchange = (e) => { store.set('saver', e.target.checked ? '1' : null); App.toast(e.target.checked ? 'تفعّل وضع توفير البيانات' : 'أُلغي وضع توفير البيانات'); applySaver(); };
+    $('#invShare') && ($('#invShare').onclick = async () => { const url = location.origin + '/join/' + App.inviteInfo.code; const text = `انضم لي في شمارات سودانية، ونناقش أمور محلية ${m.localityName} صوتاً وكتابة:`; try { if (navigator.share) await navigator.share({ title: 'شمارات سودانية', text, url }); else { await navigator.clipboard.writeText(text + ' ' + url); App.toast('نُسخ الرابط. ألصقه في واتساب'); } } catch {} });
+    $('#invCopy') && ($('#invCopy').onclick = async () => { try { await navigator.clipboard.writeText(location.origin + '/join/' + App.inviteInfo.code); App.toast('نُسخ رابط الدعوة'); } catch { App.toast('انسخ الرابط يدوياً'); } });
     $('#pushBtn') && ($('#pushBtn').onclick = async () => { await enablePush(); viewMe(); });
     $('#delAcc').onclick = () => modal('حذف الحساب', `<p>يُحذف اسمك ورسائلك وتعليقاتك ورسائلك الصوتية، وتُخلى مناصبك وترشحاتك. النتائج التي وصلت لصاحب القرار تبقى بدون اسمك. لا يمكن التراجع.</p>
       <label class="field"><span>اكتب كلمة المرور للتأكيد</span><input type="password" id="delPw" dir="ltr"></label><p class="err" id="delErr"></p>
@@ -899,6 +948,10 @@
       <div class="list">${order.filter(k => d.results[k]).map(k => `<div class="row"><span class="grow">${esc(d.statusNames[k])}</span><b>${d.results[k]}</b></div>`).join('') || '<div class="empty">لا نتائج بعد</div>'}</div>
       <div class="section-title"><h3>الأعضاء حسب الولاية</h3></div>
       <div class="list" style="padding:6px 14px">${d.byState.map(s => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0"><span style="width:96px;flex:none" class="small">${esc(s.name)}</span><span class="bar" style="flex:1;margin:0;height:8px"><i style="width:${Math.round(100 * s.users / max)}%"></i></span><span class="small" style="width:70px;text-align:left">${s.users}، ${s.results} نتيجة</span></div>`).join('')}</div>
+      <div class="section-title"><h3>فلتر الألفاظ</h3></div>
+      <div id="wordsBox"></div>
+      <div class="section-title"><h3>حسابات مشبوهة (جهاز واحد)</h3></div>
+      <div id="suspBox"></div>
       <div class="section-title"><h3>البلاغات المفتوحة</h3></div>
       <div id="reportsBox"><p class="muted">جارِ التحميل…</p></div>
       <div class="section-title"><h3>إيقاف حساب أو إعادته</h3></div>
@@ -913,7 +966,7 @@
         <p class="err" id="rpErr"></p><button class="btn red">عيّن كلمة المرور الجديدة</button>
       </form>`;
     $('#banForm').onsubmit = async (e) => { e.preventDefault(); const ban = e.submitter?.value !== '0'; if (ban && !confirm('إيقاف الحساب يخرجه من التطبيق ويخلي منصبه. متأكد؟')) return; try { await post('/api/admin/ban', { username: e.target.username.value, ban }); App.toast(ban ? 'أُوقف الحساب' : 'أُعيد الحساب'); e.target.reset(); } catch (err) { App.toast(err.message); } };
-    loadReports();
+    loadReports(); App.adminExtras && App.adminExtras($('#wordsBox'), $('#suspBox'));
     $('#rpForm').onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/reset-password', Object.fromEntries(new FormData(e.target))); e.target.reset(); $('#rpErr').textContent = ''; App.toast('عُيّنت كلمة المرور. أرسلها للعضو ليدخل بها'); } catch (err) { $('#rpErr').textContent = err.message; } };
   }
 
@@ -946,7 +999,17 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
   // ======================= الاتصال الحي =======================
-  async function refreshMe() { const r = await api('/api/me'); App.me = r.user; App.inbox = r.inbox; renderWho(); }
+  async function refreshMe() { const r = await api('/api/me'); App.me = r.user; App.inbox = r.inbox; App.inviteInfo = r.invite; App.elig = r.eligibility; renderWho(); }
+  // وضع توفير البيانات: لا خطوط من الشبكة، ولا تحميل مسبق للصوت
+  function applySaver() {
+    const on = !!store.get('saver');
+    document.documentElement.classList.toggle('saver', on);
+    const link = document.getElementById('gfonts');
+    if (!on && !link) { const l = document.createElement('link'); l.id = 'gfonts'; l.rel = 'stylesheet'; l.href = 'https://fonts.googleapis.com/css2?family=Readex+Pro:wght@300;400;500;600&family=Reem+Kufi:wght@500;700&display=swap'; document.head.appendChild(l); }
+    if (on && link) link.remove();
+  }
+  applySaver();
+  const fmtNum = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
   function connectSocket() {
     const s = App.socket = io({ auth: { token: store.get('token') } });
     s.on('connect_error', () => {});
@@ -955,6 +1018,7 @@
       const near = $('#msgs').scrollHeight - $('#msgs').scrollTop - $('#msgs').clientHeight < 160;
       $('#msgs').insertAdjacentHTML('beforeend', msgHtml(m));
       s.emit('room:read', m.room);
+      if (m.kind === 'poll' && App.hydratePolls) App.hydratePolls($('#msgs'), m.refId);
       if (near || m.user?.id === App.me.id) scrollBottom();
     });
     s.on('msg:deleted', ({ id }) => { const el = document.querySelector(`#msgs [data-id="${id}"] .bubble`); if (el) el.innerHTML = '<span class="deleted">حُذفت هذه الرسالة</span>'; });
@@ -982,9 +1046,18 @@
       });
     });
     RTC.init(s, (ev) => { if (ev === 'ended') App.toast('انتهى النقاش الصوتي'); renderCallSheet(); });
-    s.on('connect', () => { if (App.room) s.emit('room:join', App.room.id, () => {}); });
+    s.on('connect', () => { if (App.room) s.emit('room:join', App.room.id, () => {}); setOffline(false); flushOutbox(); });
+    s.on('disconnect', () => setOffline(true));
+    s.on('poll:update', ({ id }) => App.hydratePolls && App.hydratePolls(document, id));
   }
 
+  function setOffline(off) {
+    let b = document.getElementById('offlineBar');
+    if (off && !b) { b = document.createElement('div'); b.id = 'offlineBar'; b.className = 'offline-bar'; b.textContent = 'لا يوجد اتصال — رسائلك تُحفظ وتُرسل عند رجوع النت'; document.body.appendChild(b); }
+    if (!off && b) b.remove();
+  }
+  window.addEventListener('offline', () => setOffline(true));
+  window.addEventListener('online', () => { if (App.socket?.connected) { setOffline(false); flushOutbox(); } });
   async function start() {
     shell(); connectSocket();
     await refreshMe();
@@ -995,10 +1068,14 @@
     if (pushSupported() && Notification.permission === 'granted') subscribePush().catch(() => {});
   }
   App.views = App.views || {};
-  Object.assign(App, { api, post, modal, closeModal, go, esc, av, stamp, ICON, page, main, loading, resultForm, fmtDate, fmtTime, store, route });
+  Object.assign(App, { api, post, modal, closeModal, go, esc, av, stamp, ICON, page, main, loading, resultForm, fmtDate, fmtTime, store, route, fmtNum, refreshMe });
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   (async function boot() {
     App.meta = await api('/api/meta');
+    const jm = location.pathname.match(/^\/join\/([a-z0-9]{4,12})/i);
+    const ref = jm ? jm[1].toLowerCase() : store.get('ref');
+    if (ref && !store.get('token')) { try { App.invite = { code: ref, ...(await api('/api/invite/' + ref)) }; store.set('ref', ref); } catch { store.set('ref', null); } }
+    if (jm && store.get('token')) history.replaceState(null, '', '/');
     if (!store.get('token')) return renderAuth();
     try { const r = await api('/api/me'); App.me = r.user; start(); } catch { renderAuth(); }
   })();

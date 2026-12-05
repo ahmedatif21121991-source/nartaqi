@@ -69,6 +69,11 @@ for (const sql of [
   `ALTER TABLE results ADD COLUMN impl_level TEXT`,
   `ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0`,
   `ALTER TABLE users ADD COLUMN deleted INTEGER DEFAULT 0`,
+  `ALTER TABLE results ADD COLUMN cost REAL`,
+  `ALTER TABLE users ADD COLUMN invite_code TEXT`,
+  `ALTER TABLE users ADD COLUMN invited_by INTEGER`,
+  `ALTER TABLE users ADD COLUMN device_id TEXT`,
+  `ALTER TABLE votes ADD COLUMN device_id TEXT`,
 ]) { try { db.exec(sql); } catch (e) { /* العمود موجود */ } }
 db.exec(`
 CREATE TABLE IF NOT EXISTS reports (
@@ -76,6 +81,14 @@ CREATE TABLE IF NOT EXISTS reports (
   target_user INTEGER, reason TEXT, status TEXT NOT NULL DEFAULT 'open', resolved_by INTEGER, resolution TEXT, created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS blocks (user_id INTEGER NOT NULL, blocked_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, blocked_id));
+CREATE TABLE IF NOT EXISTS banned_words (word TEXT PRIMARY KEY, level TEXT NOT NULL DEFAULT 'mask', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mod_strikes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, word TEXT, level TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS budgets (scope TEXT PRIMARY KEY, balance REAL NOT NULL, spent REAL NOT NULL DEFAULT 0, received REAL NOT NULL DEFAULT 0, last_alloc INTEGER NOT NULL, last_decay INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS budget_tx (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, amount REAL NOT NULL, kind TEXT NOT NULL, note TEXT, result_id INTEGER, user_id INTEGER, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_tx_scope ON budget_tx(scope, id);
+CREATE TABLE IF NOT EXISTS indicators (state TEXT NOT NULL, key TEXT NOT NULL, value REAL NOT NULL, PRIMARY KEY (state, key));
+CREATE TABLE IF NOT EXISTS polls (id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, creator_id INTEGER NOT NULL, question TEXT NOT NULL, options TEXT NOT NULL, closes_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS poll_votes (poll_id INTEGER NOT NULL, user_id INTEGER NOT NULL, option INTEGER NOT NULL, PRIMARY KEY (poll_id, user_id));
 CREATE TABLE IF NOT EXISTS laws (
   id INTEGER PRIMARY KEY AUTOINCREMENT, level TEXT NOT NULL, scope TEXT NOT NULL, number INTEGER NOT NULL, year INTEGER NOT NULL,
   title TEXT NOT NULL, body TEXT NOT NULL, issuer_id INTEGER, issuer_title TEXT, status TEXT NOT NULL DEFAULT 'active',
@@ -86,5 +99,6 @@ CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER
 `);
 db.exec(`CREATE TABLE IF NOT EXISTS room_reads (room_id TEXT NOT NULL, user_id INTEGER NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (room_id, user_id));`);
 
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_invite ON users(invite_code)`);
 const q = (sql) => db.prepare(sql);
 module.exports = { db, q, DATA_DIR };
