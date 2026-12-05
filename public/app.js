@@ -210,7 +210,7 @@
   }
   function renderWho() {
     const m = App.me;
-    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.office ? stamp(m.office) : m.isAdmin ? devBadge(m) : `<span>مواطن، ${esc(m.localityName)}</span>`}`;
+    $('#whoBtn').innerHTML = `<b>${esc(m.name)}</b>${m.isAdmin ? devBadge(m) : m.office ? stamp(m.office) : `<span>مواطن، ${esc(m.localityName)}</span>`}`;
     const d = $('#bellDot'); d.textContent = App.inbox; d.classList.toggle('hidden', !App.inbox);
   }
   App.unread = { total: 0, rooms: {} };
@@ -1061,7 +1061,7 @@
         <div class="row"><span class="grow"><span class="sub">المنصب</span><span class="title">${m.office ? esc(m.office.title) : 'مواطن'}</span></span>${m.office ? '<button class="btn sm red" id="resign">استقل</button>' : '<button class="btn sm gum" id="toGov">ترشح لمنصب</button>'}</div>
         <div class="row"><span class="grow"><span class="sub">الولاية</span><span class="title">${esc(m.stateName)}</span></span></div>
         <div class="row"><span class="grow"><span class="sub">المحلية</span><span class="title">${esc(m.localityName)}</span></span></div>
-        ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مشرف التطبيق — يحسم القرارات حين تكون كل المناصب شاغرة، ويستطيع إنهاء الاقتراع</span></span></div>' : ''}
+        ${m.isAdmin ? '<div class="row"><span class="grow"><span class="sub">الصلاحية</span><span class="title">مطوّر التطبيق، كامل الصلاحيات: تعيين وإعفاء أصحاب المناصب، حسم أي قرار، حذف النتائج واللوائح، إدارة البلاغات والحظر</span></span></div>' : ''}
       </div>
       ${App.inviteInfo ? `<div class="invite-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>ادعُ أهل محليتك</b>${m.ambassador ? '<span class="stamp nation">سفير المحلية</span>' : ''}</div>
         <p class="small" style="margin:6px 0 10px">من يسجّل من رابطك يدخل محلية ${esc(m.localityName)} مباشرة. دعوت ${App.inviteInfo.count} ${App.inviteInfo.count >= 5 ? '' : `— بخمس دعوات تصير «سفير المحلية»`}</p>
