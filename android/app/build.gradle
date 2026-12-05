@@ -29,7 +29,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.release
+            if (file('../shamarat-release.jks').exists()) signingConfig signingConfigs.release
         }
     }
 

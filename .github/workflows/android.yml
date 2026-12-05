@@ -23,8 +23,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::أضف السرّين KEYSTORE_B64 و KEYSTORE_PASSWORD في Settings > Secrets and variables > Actions"
-            exit 1
+            echo "::warning::لا يوجد مفتاح توقيع في الأسرار؛ سيُبنى ملف غير موقّع ويوقَّع خارج GitHub"
+            exit 0
           fi
           echo "$KEYSTORE_B64" | base64 -d > android/shamarat-release.jks
 
@@ -44,9 +44,26 @@ jobs:
         run: gradle -p android assembleRelease --no-daemon --stacktrace
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk shamarat.apk
+        id: apk
+        run: |
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk shamarat.apk; echo "signed=true" >> $GITHUB_OUTPUT
+          else
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk shamarat-unsigned.apk; echo "signed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Publish unsigned build
+        if: steps.apk.outputs.signed == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: unsigned-${{ github.run_number }}
+          name: بناء غير موقّع ${{ github.run_number }}
+          files: shamarat-unsigned.apk
+          prerelease: true
+          make_latest: false
 
       - name: Publish release
+        if: steps.apk.outputs.signed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
