@@ -44,6 +44,7 @@ function limited(key, max, windowMs) {
 }
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t > b.reset) buckets.delete(k); }, 60e3);
 app.use(express.json({ limit: '200kb' }));
+app.get('/shamarat.apk', (req, res) => { res.set({ 'Content-Type': 'application/vnd.android.package-archive', 'Content-Disposition': 'attachment; filename="shamarat.apk"' }); res.sendFile(path.join(__dirname, 'public', 'shamarat.apk')); });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.use('/media', express.static(path.join(DATA_DIR, 'voice'), { maxAge: '30d' }));
 
@@ -167,7 +168,7 @@ app.get('/api/meta', (req, res) => {
     states: S.STATES.map(s => ({ id: s.id, name: s.name, capital: s.capital, localities: s.localities.map((l, i) => ({ id: S.localityId(s.id, i), name: l })) })),
     ministries: S.MINISTRIES, electionHours: ELECTION_HOURS, termDays: TERM_DAYS, maxSpeakers: MAX_SPEAKERS,
     ice: iceServers(), googleClientId: process.env.GOOGLE_CLIENT_ID || null,
-    apk: process.env.APK_URL || 'https://github.com/ahmedatif21121991-source/nartaqi/releases/latest/download/shamarat.apk',
+    apk: process.env.APK_URL || '/shamarat.apk',
   });
 });
 // خوادم الاتصال: STUN مجاني دائماً، وTURN من Cloudflare (بيانات مؤقتة تتجدد) أو من متغيرات البيئة
